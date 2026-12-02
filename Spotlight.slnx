@@ -5,4 +5,10 @@
     <File Path="README.md" />
     <File Path="THIRD_PARTY_NOTICES.md" />
   </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Networking/Spotlight.Networking.csproj" Id="cc3fdaf8-8cfb-4cbb-adca-27dee2b7017d" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Networking.Tests/Spotlight.Networking.Tests.csproj" Id="f6f1f81c-1941-446d-9d47-b6d39d02bcbe" />
+  </Folder>
 </Solution>
