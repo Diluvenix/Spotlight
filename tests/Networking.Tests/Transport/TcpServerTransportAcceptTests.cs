@@ -1,7 +1,6 @@
 ﻿using Spotlight.Networking.Transport;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.ExceptionServices;
 
 namespace Spotlight.Networking.Tests.Transport
 {
@@ -35,8 +34,6 @@ namespace Spotlight.Networking.Tests.Transport
             server.Start();
 
             using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
-            Task<TcpClient> acceptTask = server.AcceptClientAsync(timeout.Token).AsTask();
-
             const int clientCount = 5;
 
             Task<TcpClient>[] acceptTasks = [.. Enumerable
@@ -44,6 +41,7 @@ namespace Spotlight.Networking.Tests.Transport
                 .Select(_ => server.AcceptClientAsync(timeout.Token).AsTask())];
 
             TcpClient[] clients = new TcpClient[clientCount];
+            TcpClient[] acceptedClients = [];
 
             try
             {
@@ -57,7 +55,7 @@ namespace Spotlight.Networking.Tests.Transport
                     );
                 }
 
-                TcpClient[] acceptedClients = await Task.WhenAll(acceptTasks);
+                acceptedClients = await Task.WhenAll(acceptTasks);
 
                 Assert.Equal(clientCount, acceptedClients.Length);
                 Assert.All(acceptedClients, c => Assert.True(c.Connected));
@@ -65,13 +63,14 @@ namespace Spotlight.Networking.Tests.Transport
                 Assert.Equal(clientCount, clients.Length);
                 Assert.All(clients, c => Assert.True(c.Connected));
 
-                foreach (TcpClient acceptedClient in acceptedClients)
-                    acceptedClient.Dispose();
             }
             finally
             {
+                foreach (TcpClient acceptedClient in acceptedClients)
+                    acceptedClient.Dispose();
+
                 foreach (TcpClient client in clients)
-                    client.Dispose();
+                    client?.Dispose();
             }
         }
 
