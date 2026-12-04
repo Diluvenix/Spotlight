@@ -1,6 +1,6 @@
-﻿using System.Security.Cryptography.X509Certificates;
-using Spotlight.Networking.Security;
-using Spotlight.Networking.Tests.Security.Helpers;
+﻿using Spotlight.Networking.Security;
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Tests.Security;
 
@@ -9,7 +9,12 @@ public class CertificateFingerprintTests
     [Fact]
     public void Calculate_Returns64CharacterUppercaseSha256Hex()
     {
-        using X509Certificate2 certificate = TestCertificateFactory.CreateValid();
+        using X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
 
         string fingerprint = CertificateFingerprint.Calculate(certificate);
 
@@ -21,7 +26,12 @@ public class CertificateFingerprintTests
     [Fact]
     public void Calculate_ReturnsSameFingerprintForSameCertificate()
     {
-        using X509Certificate2 certificate = TestCertificateFactory.CreateValid();
+        using X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
 
         Assert.Equal(
             CertificateFingerprint.Calculate(certificate),
@@ -68,7 +78,12 @@ public class CertificateFingerprintTests
     [Fact]
     public void Matches_ReturnsTrueForMatchingFingerprint()
     {
-        using X509Certificate2 certificate = TestCertificateFactory.CreateValid();
+        using X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
         string fingerprint = CertificateFingerprint.Calculate(certificate);
 
         Assert.True(CertificateFingerprint.Matches(certificate, fingerprint));
@@ -77,7 +92,12 @@ public class CertificateFingerprintTests
     [Fact]
     public void Matches_AcceptsNormalizedFingerprint()
     {
-        using X509Certificate2 certificate = TestCertificateFactory.CreateValid();
+        using X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
         string fingerprint = CertificateFingerprint.Calculate(certificate);
         string separated = string.Join(':', Enumerable.Range(0, 32)
             .Select(index => fingerprint.Substring(index * 2, 2).ToLowerInvariant())
@@ -89,8 +109,18 @@ public class CertificateFingerprintTests
     [Fact]
     public void Matches_ReturnsFalseForDifferentCertificate()
     {
-        using X509Certificate2 first = TestCertificateFactory.CreateValid();
-        using X509Certificate2 second = TestCertificateFactory.CreateValid();
+        using X509Certificate2 first = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
+        using X509Certificate2 second = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
 
         Assert.False(CertificateFingerprint.Matches(
             first,
@@ -112,7 +142,12 @@ public class CertificateFingerprintTests
     [InlineData("invalid")]
     public void Matches_InvalidExpectedFingerprint_Throws(string? fingerprint)
     {
-        using X509Certificate2 certificate = TestCertificateFactory.CreateValid();
+        using X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
 
         Assert.ThrowsAny<ArgumentException>(
             () => CertificateFingerprint.Matches(certificate, fingerprint!)

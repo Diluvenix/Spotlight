@@ -9,7 +9,7 @@ namespace Spotlight.Networking.Security
         private const int RSAKeySize = 3072;
         private const string ServerAuthenticationOid = "1.3.6.1.5.5.7.3.1";
 
-        public X509Certificate2 LoadOrCreate(CertificateOptions options)
+        public static X509Certificate2 LoadOrCreate(CertificateOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
 
@@ -56,7 +56,7 @@ namespace Spotlight.Networking.Security
             );
         }
 
-        private static X509Certificate2 Create(CertificateOptions options)
+        internal static X509Certificate2 Create(CertificateOptions options)
         {
             using RSA rsa = RSA.Create(RSAKeySize);
 
@@ -145,7 +145,7 @@ namespace Spotlight.Networking.Security
                 throw new InvalidOperationException("The server certificate does not contain a Subject Alternative Name.");
         }
 
-        private void Save(X509Certificate2 certificate, string path, string password)
+        internal static void Save(X509Certificate2 certificate, string path, string password)
         {
             string fullPath = Path.GetFullPath(path);
             string? directory = Path.GetDirectoryName(path);

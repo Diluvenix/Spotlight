@@ -32,8 +32,7 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using X509Certificate2 certificate =
-            new CertificateManager().LoadOrCreate(CreateOptions(path));
+        using X509Certificate2 certificate = CertificateManager.LoadOrCreate(CreateOptions(path));
 
         Assert.True(File.Exists(path));
         Assert.True(certificate.HasPrivateKey);
@@ -52,7 +51,7 @@ public class CertificateManagerTests
         string path = Path.Combine(directory.Path, "nested", "certificates", "server.pfx");
 
         using X509Certificate2 certificate =
-            new CertificateManager().LoadOrCreate(CreateOptions(path));
+            CertificateManager.LoadOrCreate(CreateOptions(path));
 
         Assert.True(File.Exists(path));
         Assert.True(certificate.HasPrivateKey);
@@ -65,7 +64,7 @@ public class CertificateManagerTests
         string path = directory.GetFilePath("server.pfx");
 
         using X509Certificate2 certificate =
-            new CertificateManager().LoadOrCreate(CreateOptions(
+            CertificateManager.LoadOrCreate(CreateOptions(
                 path,
                 dnsNames: ["localhost", "spotlight.local"],
                 ipAddresses: [IPAddress.Loopback, IPAddress.IPv6Loopback]
@@ -102,13 +101,12 @@ public class CertificateManagerTests
     {
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
-        CertificateManager manager = new();
 
-        using X509Certificate2 first = manager.LoadOrCreate(CreateOptions(path));
+        using X509Certificate2 first = CertificateManager.LoadOrCreate(CreateOptions(path));
         string originalFingerprint = CertificateFingerprint.Calculate(first);
         DateTime originalNotAfter = first.NotAfter;
 
-        using X509Certificate2 second = manager.LoadOrCreate(CreateOptions(path));
+        using X509Certificate2 second = CertificateManager.LoadOrCreate(CreateOptions(path));
 
         Assert.Equal(originalFingerprint, CertificateFingerprint.Calculate(second));
         Assert.Equal(originalNotAfter, second.NotAfter);
@@ -122,11 +120,11 @@ public class CertificateManagerTests
         string path = directory.GetFilePath("server.pfx");
 
         string firstFingerprint;
-        using (X509Certificate2 first = new CertificateManager().LoadOrCreate(CreateOptions(path)))
+        using (X509Certificate2 first = CertificateManager.LoadOrCreate(CreateOptions(path)))
             firstFingerprint = CertificateFingerprint.Calculate(first);
 
         using X509Certificate2 reloaded =
-            new CertificateManager().LoadOrCreate(CreateOptions(path));
+            CertificateManager.LoadOrCreate(CreateOptions(path));
 
         Assert.Equal(firstFingerprint, CertificateFingerprint.Calculate(reloaded));
     }
@@ -139,7 +137,7 @@ public class CertificateManagerTests
         TimeSpan validity = TimeSpan.FromDays(90);
 
         using X509Certificate2 certificate =
-            new CertificateManager().LoadOrCreate(CreateOptions(path, validityPeriod: validity));
+            CertificateManager.LoadOrCreate(CreateOptions(path, validityPeriod: validity));
 
         TimeSpan actual = certificate.NotAfter - certificate.NotBefore;
         Assert.InRange(actual, validity - TimeSpan.FromSeconds(2), validity + TimeSpan.FromSeconds(2));
@@ -149,7 +147,7 @@ public class CertificateManagerTests
     public void LoadOrCreate_ThrowsWhenOptionsAreNull()
     {
         Assert.Throws<ArgumentNullException>(
-            () => new CertificateManager().LoadOrCreate(null!)
+            () => CertificateManager.LoadOrCreate(null!)
         );
     }
 
@@ -159,10 +157,10 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using (X509Certificate2 _ = new CertificateManager().LoadOrCreate(CreateOptions(path))) { }
+        using (X509Certificate2 _ = CertificateManager.LoadOrCreate(CreateOptions(path))) { }
 
         Assert.ThrowsAny<CryptographicException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path, password: "wrong-password"))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path, password: "wrong-password"))
         );
     }
 
@@ -175,7 +173,7 @@ public class CertificateManagerTests
         File.WriteAllBytes(path, corruptData);
 
         Assert.ThrowsAny<CryptographicException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
 
         Assert.Equal(corruptData, File.ReadAllBytes(path));
@@ -187,17 +185,20 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using (X509Certificate2 expired = TestCertificateFactory.Create(
-            notBefore: DateTimeOffset.UtcNow.AddDays(-20),
-            notAfter: DateTimeOffset.UtcNow.AddDays(-10)))
+        using (X509Certificate2 expired = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                [], [IPAddress.Loopback], TimeSpan.FromSeconds(5)
+            )
+        ))
         {
-            TestCertificateFactory.WritePfx(expired, path, Password);
+            CertificateManager.Save(expired, path, Password);
         }
 
         byte[] originalData = File.ReadAllBytes(path);
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
 
         Assert.Equal(originalData, File.ReadAllBytes(path));
@@ -209,14 +210,14 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using (X509Certificate2 certificate =
+        using (X509Certificate2 certificate = 
             TestCertificateFactory.Create(includeServerAuthentication: false))
         {
-            TestCertificateFactory.WritePfx(certificate, path, Password);
+            CertificateManager.Save(certificate, path, Password);
         }
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 
@@ -229,11 +230,11 @@ public class CertificateManagerTests
         using (X509Certificate2 certificate =
             TestCertificateFactory.Create(includeSan: false))
         {
-            TestCertificateFactory.WritePfx(certificate, path, Password);
+            CertificateManager.Save(certificate, path, Password);
         }
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 
@@ -246,11 +247,11 @@ public class CertificateManagerTests
         using (X509Certificate2 certificate =
             TestCertificateFactory.Create(certificateAuthority: true))
         {
-            TestCertificateFactory.WritePfx(certificate, path, Password);
+            CertificateManager.Save(certificate, path, Password);
         }
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 
@@ -263,11 +264,11 @@ public class CertificateManagerTests
         using (X509Certificate2 certificate =
             TestCertificateFactory.Create(keyUsage: X509KeyUsageFlags.KeyEncipherment))
         {
-            TestCertificateFactory.WritePfx(certificate, path, Password);
+            CertificateManager.Save(certificate, path, Password);
         }
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 
@@ -280,11 +281,11 @@ public class CertificateManagerTests
         using (X509Certificate2 certificate =
             TestCertificateFactory.Create(keySize: 2048))
         {
-            TestCertificateFactory.WritePfx(certificate, path, Password);
+            CertificateManager.Save(certificate, path, Password);
         }
 
         Assert.Throws<InvalidOperationException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 
@@ -294,14 +295,18 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using (X509Certificate2 certificate =
-            TestCertificateFactory.Create())
+        using (X509Certificate2 certificate = CertificateManager.Create(new CertificateOptions(
+                "file", "password",
+                "SN=Spotlight Test Certificate",
+                [], [IPAddress.Loopback], TimeSpan.FromMinutes(5)
+            )
+        ))
         {
             File.WriteAllBytes(path, certificate.Export(X509ContentType.Cert));
         }
 
         Assert.ThrowsAny<CryptographicException>(
-            () => new CertificateManager().LoadOrCreate(CreateOptions(path))
+            () => CertificateManager.LoadOrCreate(CreateOptions(path))
         );
     }
 }
