@@ -33,6 +33,7 @@ namespace Spotlight.Networking.Security
         public static bool Matches(X509Certificate2 certificate, string expectedFingerprint)
         {
             ArgumentNullException.ThrowIfNull(certificate);
+            ArgumentException.ThrowIfNullOrWhiteSpace(expectedFingerprint);
 
             byte[] actual = Convert.FromHexString(Calculate(certificate));
             byte[] expected = Convert.FromHexString(Normalize(expectedFingerprint));

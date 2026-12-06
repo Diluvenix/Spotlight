@@ -122,7 +122,9 @@ namespace Spotlight.Networking.Security
 
             using RSA? rsa = certificate.GetRSAPublicKey();
             if (rsa is null || rsa.KeySize < RSAKeySize)
-                throw new InvalidOperationException($"The Server certificate must use an RSA key of at least {RSAKeySize} bits.");
+                throw new InvalidOperationException($"The server certificate must use an RSA key of at least {RSAKeySize} bits.");
+            if (!certificate.HasPrivateKey)
+                throw new InvalidOperationException("The server certificate must hold a private key");
 
             X509BasicConstraintsExtension? basicConstraints =
                 certificate.Extensions.OfType<X509BasicConstraintsExtension>().FirstOrDefault();
