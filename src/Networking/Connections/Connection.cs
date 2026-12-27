@@ -1,4 +1,6 @@
-﻿using Spotlight.Networking.Security;
+﻿using Spotlight.Networking.Dispatching;
+using Spotlight.Networking.Protocol;
+using Spotlight.Networking.Security;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Security;
@@ -196,6 +198,40 @@ namespace Spotlight.Networking.Connections
             finally
             {
                 readFrameSemaphore.Release();
+            }
+        }
+
+        public async Task SendPacketAsync(IPacket packet, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(packet);
+
+            byte[] payload = PacketSerializer.Serialize(packet);
+            await WriteFrameAsync(payload, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<IPacket?> ReceivePacketAsync(CancellationToken cancellationToken = default)
+        {
+            byte[]? payload = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+
+            if (payload is null) return null;
+            return PacketSerializer.Deserialize(payload);
+        }
+
+        public async Task RunReceiveLoopAsync(PacketRouter router, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(router);
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                IPacket? packet =
+                    await ReceivePacketAsync(cancellationToken);
+
+                if (packet is null)
+                    break;
+
+                PacketContext context = new(Id, DateTime.UtcNow);
+
+                await router.DispatchAsync(packet, context, cancellationToken);
             }
         }
     }

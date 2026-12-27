@@ -1,4 +1,6 @@
 ﻿using Spotlight.Networking.Connections;
+using Spotlight.Networking.Dispatching;
+using Spotlight.Networking.Protocol.Packets;
 using Spotlight.Networking.Security;
 using Spotlight.Networking.Tests.Security.Helpers;
 using Spotlight.Networking.Tests.Transport;
@@ -442,6 +444,47 @@ public class ConnectionTests
             Assert.Equal(
                 expected.Select(Convert.ToHexString).Order(),
                 received.Select(Convert.ToHexString).Order());
+        }
+    }
+
+    [Fact]
+    public async Task SendPacketAsync_ReceiveLoop_DispatchesPacketToSubscriber()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource receiveCancellation = new();
+
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        (Connection client, Connection server) = await CreateConnectionPairAsync(certificate, timeout.Token);
+
+        await using (client)
+        await using (server)
+        using (PacketRouter router = new())
+        {
+            TaskCompletionSource<TextMessagePacket> receivedPacket = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using IDisposable subscription = router.Subscribe<TextMessagePacket>(
+                packet =>
+                {
+                    receivedPacket.TrySetResult(packet);
+                }
+            );
+
+            var expected = new TextMessagePacket("Hello from the server!");
+
+            Task receiveLoop = client.RunReceiveLoopAsync(router, receiveCancellation.Token);
+
+            await server.SendPacketAsync(expected, timeout.Token);
+
+            TextMessagePacket actual = await receivedPacket.Task.WaitAsync(timeout.Token);
+
+            Assert.Equal(expected, actual);
+
+            receiveCancellation.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => receiveLoop
+            );
         }
     }
 }
