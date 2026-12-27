@@ -1,0 +1,214 @@
+﻿using Spotlight.Networking.Connections;
+using Spotlight.Networking.Security;
+using Spotlight.Networking.Tests.Transport;
+using Spotlight.Networking.Transport;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Spotlight.Networking.Tests.Connections;
+
+public class ConnectionTests
+{
+    private static X509Certificate2 CreateTestCertificate()
+    {
+        using X509Certificate2 originalCertificate = CertificateManager.Create(
+            new CertificateOptions(
+                "file", "password",
+                "CN=Spotlight Test Server",
+                ["localhost"], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
+            )
+        );
+
+        return X509CertificateLoader.LoadPkcs12(
+            originalCertificate.Export(X509ContentType.Pkcs12, "pwd"), "pwd"
+        );
+    }
+
+    private static async Task<(Connection Client, Connection Server)> CreateConnectionPairAsync(
+        X509Certificate2 certificate,
+        CancellationToken cancellationToken)
+    {
+        using TcpServerTransport server = TcpServerTransportTests.CreateServer();
+        server.Start();
+        Task<TcpClient> serverTcpTask = server.AcceptClientAsync(cancellationToken).AsTask();
+        TcpClient clientTcp = (
+            await TcpClientTransport.ConnectAsync(server.LocalEndpoint, cancellationToken: cancellationToken)
+        );
+        TcpClient serverTcp = await serverTcpTask;
+
+        SslServerAuthenticationOptions serverOptions = new() { ServerCertificate = certificate };
+        SslClientAuthenticationOptions clientOptions = new()
+        {
+            TargetHost = "localhost",
+            RemoteCertificateValidationCallback = (_, presentedCertificate, _, _) => presentedCertificate is not null
+        };
+
+        Task<Connection> serverTask = Connection.CreateAsServerAsync(serverTcp, serverOptions, cancellationToken).AsTask();
+        Task<Connection> clientTask = Connection.CreateAsClientAsync(clientTcp, clientOptions, cancellationToken).AsTask();
+
+        return (await clientTask, await serverTask);
+    }
+
+
+    [Fact]
+    public async Task CreateAsClientAndServerAsync_CreatesConnectedConnections()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        (Connection client, Connection server) = await CreateConnectionPairAsync(
+            certificate,
+            timeout.Token
+        );
+
+        await using (client)
+        await using (server)
+        {
+            Assert.NotEqual(Guid.Empty, client.Id);
+            Assert.NotEqual(Guid.Empty, server.Id);
+            Assert.NotEqual(client.Id, server.Id);
+
+            Assert.Equal(ConnectionState.Connected, client.State);
+            Assert.Equal(ConnectionState.Connected, server.State);
+
+            Assert.True(client.IsConnected);
+            Assert.True(server.IsConnected);
+
+            Assert.NotNull(client.RemoteEndPoint);
+            Assert.NotNull(server.RemoteEndPoint);
+        }
+    }
+
+    [Fact]
+    public async Task CloseAsync_WhenCalledMultipleTimes_ClosesConnectionOnlyOnce()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        (Connection client, Connection server) = await CreateConnectionPairAsync(
+            certificate,
+            timeout.Token
+        );
+
+        await using (client)
+        await using (server)
+        {
+            Task firstClose = client.CloseAsync();
+            Task secondClose = client.CloseAsync();
+
+            // Both callers receive the same close operation.
+            Assert.Same(firstClose, secondClose);
+
+            await Task.WhenAll(firstClose, secondClose);
+
+            Assert.Equal(ConnectionState.Closed, client.State);
+            Assert.False(client.IsConnected);
+        }
+    }
+
+    [Fact]
+    public async Task CloseAsync_WhenCalledConcurrently_ReturnsSameCloseTask()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        (Connection client, Connection server) = await CreateConnectionPairAsync(
+            certificate,
+            timeout.Token
+        );
+
+        await using (client)
+        await using (server)
+        {
+            Task[] closeTasks = [.. Enumerable
+                .Range(0, 10)
+                .Select(_ => client.CloseAsync())
+            ];
+
+            Task firstTask = closeTasks[0];
+
+            Assert.All(closeTasks, task => Assert.Same(firstTask, task));
+
+            await Task.WhenAll(closeTasks);
+
+            Assert.Equal(ConnectionState.Closed, client.State);
+            Assert.False(client.IsConnected);
+        }
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ClosesConnection()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        (Connection client, Connection server) = await CreateConnectionPairAsync(
+            certificate,
+            timeout.Token
+        );
+
+        await client.DisposeAsync();
+
+        Assert.Equal(ConnectionState.Closed, client.State);
+        Assert.False(client.IsConnected);
+
+        await server.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task CreateAsClientAsync_WhenCertificateIsRejected_DisposesTcpClient()
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        using X509Certificate2 certificate = CreateTestCertificate();
+
+        using TcpServerTransport server = TcpServerTransportTests.CreateServer();
+        server.Start();
+        Task<TcpClient> serverTcpTask = server.AcceptClientAsync(timeout.Token).AsTask();
+        TcpClient clientTcp = (
+            await TcpClientTransport.ConnectAsync(server.LocalEndpoint, cancellationToken: timeout.Token)
+        );
+        TcpClient serverTcp = await serverTcpTask;
+
+        SslServerAuthenticationOptions serverOptions = new() { ServerCertificate = certificate };
+        SslClientAuthenticationOptions clientOptions = new()
+        {
+            TargetHost = "localhost",
+            RemoteCertificateValidationCallback = (_, presentedCertificate, _, _) => false
+        };
+
+        Task<Connection> serverTask = Connection.CreateAsServerAsync(
+            serverTcp,
+            serverOptions,
+            timeout.Token
+        ).AsTask();
+
+        await Assert.ThrowsAnyAsync<AuthenticationException>(
+            async () => await Connection.CreateAsClientAsync(
+                clientTcp,
+                clientOptions,
+                timeout.Token
+            )
+        );
+
+        // The server-side handshake should also terminate after the client
+        // rejects the certificate. Its exception is expected in this test.
+        try
+        {
+            await serverTask;
+        }
+        catch (AuthenticationException)
+        {
+            // Expected: the TLS handshake did not complete.
+        }
+        catch (IOException)
+        {
+            // Also possible when the peer closes during the handshake.
+        }
+
+        // The client factory owns and disposes the TcpClient on failure.
+        Assert.Throws<ObjectDisposedException>(clientTcp.GetStream);
+    }
+}
