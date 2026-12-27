@@ -1,10 +1,13 @@
 ﻿using Spotlight.Networking.Dispatching;
 using Spotlight.Networking.Protocol;
 using Spotlight.Networking.Security;
+using Spotlight.Networking.Transport;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Connections
 {
@@ -93,7 +96,6 @@ namespace Spotlight.Networking.Connections
             await CloseAsync(cts.Token).ConfigureAwait(false);
         }
 
-
         public static async ValueTask<Connection> CreateAsServerAsync(
             TcpClient tcpClient,
             SslServerAuthenticationOptions authenticationOptions,
@@ -128,7 +130,7 @@ namespace Spotlight.Networking.Connections
             }
         }
 
-        public static async ValueTask<Connection> CreateAsClientAsync(
+        internal static async ValueTask<Connection> CreateAsClientAsync(
             TcpClient tcpClient,
             SslClientAuthenticationOptions authenticationOptions,
             CancellationToken cancellationToken = default)
@@ -159,6 +161,45 @@ namespace Spotlight.Networking.Connections
 
                 tcpClient.Dispose();
                 throw;
+            }
+        }
+
+        public static async ValueTask<Connection> ConnectAsClientAsync(
+            IPEndPoint endpoint, string? expectedFingerprint, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(endpoint);
+
+            string? expected = expectedFingerprint is null
+                ? null
+                : CertificateFingerprint.Normalize(expectedFingerprint);
+            string? rejected = null;
+
+            SslClientAuthenticationOptions options = new()
+            {
+                TargetHost = endpoint.Address.ToString(),
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                {
+                    if (certificate is not X509Certificate2 serverCertificate)
+                        return false;
+
+                    if (expected is not null && CertificateFingerprint.Matches(serverCertificate, expected))
+                        return true;
+
+                    rejected = CertificateFingerprint.Calculate(serverCertificate);
+                    return false;
+                }
+            };
+
+            TcpClient tcpClient = await TcpClientTransport.ConnectAsync(
+                endpoint, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await CreateAsClientAsync(tcpClient, options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (AuthenticationException exception) when (rejected is not null)
+            {
+                throw new UntrustedCertificateException(rejected, exception);
             }
         }
 
@@ -289,7 +330,7 @@ namespace Spotlight.Networking.Connections
 
                 PacketContext context = new(Id, DateTime.UtcNow);
 
-                await router.DispatchAsync(packet, context, cancellationToken).ConfigureAwait(false);
+                await router.DispatchAsync(packet, context, cts.Token).ConfigureAwait(false);
             }
         }
     }
