@@ -57,16 +57,15 @@ namespace Spotlight.Networking.Connections
                     return;
                 
                 cancelConnectionTokenSource.Cancel();
-                Exception? closeException = null;
 
                 try
                 {
                     await secureStream.DisposeAsync().ConfigureAwait(false);
+                    Volatile.Write(ref state, (int)ConnectionState.Closed);
                 }
                 catch
                 {
                     Volatile.Write(ref state, (int)ConnectionState.Faulted);
-
                     throw;
                 }
                 finally
