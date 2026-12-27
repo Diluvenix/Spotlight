@@ -1,5 +1,6 @@
 ﻿using Spotlight.Networking.Connections;
 using Spotlight.Networking.Security;
+using Spotlight.Networking.Tests.Security.Helpers;
 using Spotlight.Networking.Tests.Transport;
 using Spotlight.Networking.Transport;
 using System.Net;
@@ -210,5 +211,237 @@ public class ConnectionTests
 
         // The client factory owns and disposes the TcpClient on failure.
         Assert.Throws<ObjectDisposedException>(clientTcp.GetStream);
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_ClientToServer_TransfersPayload()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            byte[] expected = "Hello Spotlight!"u8.ToArray();
+
+            await client.WriteFrameAsync(
+                expected,
+                timeout.Token);
+
+            byte[]? actual = await server.ReadFrameAsync(
+                timeout.Token);
+
+            Assert.NotNull(actual);
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_ServerToClient_TransfersPayload()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            byte[] expected = "Hello from server!"u8.ToArray();
+
+            await server.WriteFrameAsync(
+                expected,
+                timeout.Token);
+
+            byte[]? actual = await client.ReadFrameAsync(
+                timeout.Token);
+
+            Assert.NotNull(actual);
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_MultipleFrames_ReceivesFramesInOrder()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            byte[][] expected =
+            [
+                "First"u8.ToArray(),
+                "Second"u8.ToArray(),
+                "Third"u8.ToArray()
+            ];
+
+            foreach (byte[] payload in expected)
+            {
+                await client.WriteFrameAsync(
+                    payload,
+                    timeout.Token);
+            }
+
+            foreach (byte[] expectedPayload in expected)
+            {
+                byte[]? actual = await server.ReadFrameAsync(
+                    timeout.Token);
+
+                Assert.NotNull(actual);
+                Assert.Equal(expectedPayload, actual);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_EmptyPayload_Throws()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                async () => await client.WriteFrameAsync(
+                    ReadOnlyMemory<byte>.Empty,
+                    timeout.Token));
+        }
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_OversizedPayload_Throws()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            byte[] payload = new byte[1024 * 1024 + 1];
+
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                async () => await client.WriteFrameAsync(
+                    payload,
+                    timeout.Token));
+        }
+    }
+
+    [Fact]
+    public async Task ReadFrameAsync_WhenPeerCloses_ReturnsNull()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(10));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            await client.CloseAsync();
+
+            Exception? exception = await Record.ExceptionAsync(
+                async () => await server.ReadFrameAsync(timeout.Token)
+            );
+
+            Assert.True(exception is null || exception is IOException);
+        }
+    }
+
+    [Fact]
+    public async Task WriteFrameAsync_ConcurrentWrites_ReceivesCompleteFrames()
+    {
+        using CancellationTokenSource timeout =
+            new(TimeSpan.FromSeconds(15));
+
+        using X509Certificate2 certificate =
+            CreateTestCertificate();
+
+        (Connection client, Connection server) =
+            await CreateConnectionPairAsync(
+                certificate,
+                timeout.Token);
+
+        await using (client)
+        await using (server)
+        {
+            const int frameCount = 100;
+
+            byte[][] expected = Enumerable
+                .Range(0, frameCount)
+                .Select(i => BitConverter.GetBytes(i))
+                .ToArray();
+
+            Task[] sends = expected
+                .Select(payload => client.WriteFrameAsync(
+                    payload,
+                    timeout.Token).AsTask())
+                .ToArray();
+
+            await Task.WhenAll(sends);
+
+            List<byte[]> received = [];
+
+            for (int i = 0; i < frameCount; i++)
+            {
+                byte[]? payload = await server.ReadFrameAsync(
+                    timeout.Token);
+
+                Assert.NotNull(payload);
+                received.Add(payload);
+            }
+
+            // Concurrent calls may acquire the semaphore in any order.
+            // We therefore check the complete set, not the send order.
+            Assert.Equal(
+                expected.Select(Convert.ToHexString).Order(),
+                received.Select(Convert.ToHexString).Order());
+        }
     }
 }

@@ -1,4 +1,5 @@
 ﻿using Spotlight.Networking.Security;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -7,6 +8,8 @@ namespace Spotlight.Networking.Connections
 {
     public sealed class Connection : IAsyncDisposable
     {
+        private const UInt32 MAX_FRAME_SIZE = 1024 * 1024;
+
         private readonly TcpClient tcpClient;
         private readonly SslStream secureStream;
         
@@ -14,6 +17,9 @@ namespace Spotlight.Networking.Connections
         private Task? closeTask;
 
         private int state;
+
+        private readonly SemaphoreSlim writeFrameSemaphore = new(1, 1);
+        private readonly SemaphoreSlim readFrameSemaphore = new(1, 1);
 
         public Guid Id { get; }
         public EndPoint? RemoteEndPoint { get; }
@@ -142,6 +148,54 @@ namespace Spotlight.Networking.Connections
 
                 tcpClient.Dispose();
                 throw;
+            }
+        }
+
+        internal async ValueTask WriteFrameAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(payload.Length);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((UInt32)payload.Length, MAX_FRAME_SIZE);
+
+            byte[] lengthData = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(lengthData, (UInt32)payload.Length);
+
+            await writeFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                 await secureStream.WriteAsync(lengthData, cancellationToken).ConfigureAwait(false);   
+                 await secureStream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                writeFrameSemaphore.Release();
+            }
+        }
+
+        internal async ValueTask<byte[]?> ReadFrameAsync(CancellationToken cancellationToken = default)
+        {
+            byte[] lengthBytes = new byte[4];
+            
+            await readFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                int bytesRead = await secureStream.ReadAsync(lengthBytes.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                if (bytesRead == 0) return null;
+
+                await secureStream.ReadExactlyAsync(lengthBytes.AsMemory(1, 3), cancellationToken).ConfigureAwait(false);
+                UInt32 length = BinaryPrimitives.ReadUInt32BigEndian(lengthBytes);
+                if (length == 0 || length > MAX_FRAME_SIZE)
+                    throw new InvalidFrameException($"Invalid frame length: {length} bytes.");
+
+                byte[] payload = new byte[checked((int)length)];
+                await secureStream.ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
+
+                return payload;
+            }
+            finally
+            {
+                readFrameSemaphore.Release();
             }
         }
     }
