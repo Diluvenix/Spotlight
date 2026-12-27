@@ -130,7 +130,8 @@ namespace Spotlight.Networking.Security
                     string.IsNullOrWhiteSpace(certificate.Fingerprint))
                     throw new InvalidDataException("The certificate store contains an invalid entry.");
 
-                certificates[certificate.ServerKey] = certificate with { 
+                certificates[certificate.ServerKey] = certificate with
+                {
                     Fingerprint = CertificateFingerprint.Normalize(certificate.Fingerprint)
                 };
             }
@@ -173,6 +174,11 @@ namespace Spotlight.Networking.Security
                 }
 
                 File.Move(temporaryPath, filePath, overwrite: true);
+            }
+            catch
+            {
+                certificates = null;
+                throw;
             }
             finally
             {

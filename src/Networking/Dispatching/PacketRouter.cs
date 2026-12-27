@@ -34,6 +34,8 @@ namespace Spotlight.Networking.Dispatching
             where TPacket : IPacket
         {
             ArgumentNullException.ThrowIfNull(callback);
+            if (typeof(TPacket).IsInterface || typeof(TPacket).IsAbstract)
+                throw new ArgumentException("Provided Type should not be Interface or Abstract", nameof(TPacket));
 
             lock (@lock)
             {

@@ -29,31 +29,23 @@ namespace Spotlight.Networking.Security
                 }
             }
 
-            X509Certificate2 createdCertificate = Create(options);
+            using X509Certificate2 createdCertificate = Create(options);
 
-            try
-            {
-                Validate(createdCertificate);
-                Save(createdCertificate, options.CertificatePath, options.Password);
+            Validate(createdCertificate);
+            Save(createdCertificate, options.CertificatePath, options.Password);
 
-                return createdCertificate;
-            }
-            catch
-            {
-                createdCertificate.Dispose();
-                throw;
-            }
+            return Load(options.CertificatePath, options.Password);
         }
 
         private static X509Certificate2 Load(string path, string password)
         {
             byte[] fileData = File.ReadAllBytes(path);
 
-            return X509CertificateLoader.LoadPkcs12(
-                fileData,
-                password,
-                X509KeyStorageFlags.EphemeralKeySet
-            );
+            X509KeyStorageFlags flags = OperatingSystem.IsLinux()
+                ? X509KeyStorageFlags.EphemeralKeySet
+                : X509KeyStorageFlags.DefaultKeySet;
+
+            return X509CertificateLoader.LoadPkcs12(fileData, password, flags);
         }
 
         internal static X509Certificate2 Create(CertificateOptions options)
@@ -155,14 +147,26 @@ namespace Spotlight.Networking.Security
 
             string temporaryPath = fullPath + "." + Guid.NewGuid() + ".tmp";
 
+            byte[] pfxData = certificate.ExportPkcs12(
+                Pkcs12ExportPbeParameters.Pbes2Aes256Sha256, password);
+
+            FileStreamOptions fileOptions = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
+
+            if (!OperatingSystem.IsWindows())
+                fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
             try
             {
-                byte[] pfxData = certificate.Export(
-                    X509ContentType.Pfx,
-                    password
-                );
-
-                File.WriteAllBytes(temporaryPath, pfxData);
+                using (FileStream stream = new(temporaryPath, fileOptions))
+                {
+                    stream.Write(pfxData);
+                    stream.Flush(flushToDisk: true);
+                }
 
                 File.Move(temporaryPath, fullPath, overwrite: false);
             }

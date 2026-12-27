@@ -289,7 +289,7 @@ namespace Spotlight.Networking.Connections
 
                 PacketContext context = new(Id, DateTime.UtcNow);
 
-                await router.DispatchAsync(packet, context, cancellationToken).ConfigureAwait(false);
+                await router.DispatchAsync(packet, context, cts.Token).ConfigureAwait(false);
             }
         }
     }
