@@ -3,16 +3,18 @@ using System.Text.Json;
 
 namespace Spotlight.Networking.Protocol
 {
-    public static class PacketSerializer
+    internal static class PacketSerializer
     {
         private const int PACKET_ID_SIZE = sizeof(UInt16);
 
         private static readonly JsonSerializerOptions jsonOptions = new()
         {
-            PropertyNameCaseInsensitive = false
+            PropertyNameCaseInsensitive = false,
+            RespectNullableAnnotations = true,
+            RespectRequiredConstructorParameters = true,
         };
 
-        public static byte[] Serialize(IPacket packet)
+        internal static byte[] Serialize(IPacket packet)
         {
             ArgumentNullException.ThrowIfNull(packet);
 
@@ -31,7 +33,7 @@ namespace Spotlight.Networking.Protocol
             return payload;
         }
 
-        public static IPacket Deserialize(ReadOnlyMemory<byte> payload)
+        internal static IPacket Deserialize(ReadOnlyMemory<byte> payload)
         {
             if (payload.Length < PACKET_ID_SIZE)
                 throw new PacketProtocolException("Packet payload is too short to contain a packet ID.");

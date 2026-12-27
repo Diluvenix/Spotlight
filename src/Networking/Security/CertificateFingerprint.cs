@@ -3,7 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Security
 {
-    internal static class CertificateFingerprint
+    public static class CertificateFingerprint
     {
         public static string Calculate(X509Certificate2 certificate)
         {

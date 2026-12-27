@@ -60,6 +60,12 @@ namespace Spotlight.Networking.Connections
 
                 try
                 {
+                    await secureStream.ShutdownAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (IOException) { }
+
+                try
+                {
                     await secureStream.DisposeAsync().ConfigureAwait(false);
                     Volatile.Write(ref state, (int)ConnectionState.Closed);
                 }
@@ -166,10 +172,30 @@ namespace Spotlight.Networking.Connections
 
             await writeFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsConnected) throw new InvalidOperationException("Cannot write frame to an unconnected connection");
+
             try
             {
                 await secureStream.WriteAsync(lengthData, cancellationToken).ConfigureAwait(false);
                 await secureStream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (IsConnected)
+                {
+                    await CloseAsync().ConfigureAwait(false);
+                    Volatile.Write(ref state, (int)ConnectionState.Faulted);
+                }
+
+                throw;
+            }
+            catch
+            {
+                await CloseAsync().ConfigureAwait(false);
+                Volatile.Write(ref state, (int)ConnectionState.Faulted);
+
+                throw;
             }
             finally
             {
@@ -183,6 +209,9 @@ namespace Spotlight.Networking.Connections
 
             await readFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsConnected) throw new InvalidOperationException("Cannot read frame from an unconnected connection");
+
             try
             {
                 int bytesRead = await secureStream.ReadAsync(lengthBytes.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
@@ -190,13 +219,30 @@ namespace Spotlight.Networking.Connections
 
                 await secureStream.ReadExactlyAsync(lengthBytes.AsMemory(1, 3), cancellationToken).ConfigureAwait(false);
                 UInt32 length = BinaryPrimitives.ReadUInt32BigEndian(lengthBytes);
-                if (length == 0 || length > MAX_FRAME_SIZE)
+                if (length == 0 || length >= MAX_FRAME_SIZE)
                     throw new InvalidFrameException($"Invalid frame length: {length} bytes.");
 
                 byte[] payload = new byte[checked((int)length)];
                 await secureStream.ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
 
                 return payload;
+            }
+            catch (OperationCanceledException)
+            {
+                if (IsConnected)
+                {
+                    await CloseAsync().ConfigureAwait(false);
+                    Volatile.Write(ref state, (int)ConnectionState.Faulted);
+                }
+
+                throw;
+            }
+            catch
+            {
+                await CloseAsync().ConfigureAwait(false);
+                Volatile.Write(ref state, (int)ConnectionState.Faulted);
+
+                throw;
             }
             finally
             {
@@ -236,14 +282,14 @@ namespace Spotlight.Networking.Connections
             while (!cts.IsCancellationRequested)
             {
                 IPacket? packet =
-                    await ReceivePacketAsync(cancellationToken);
+                    await ReceivePacketAsync(cancellationToken).ConfigureAwait(false);
 
                 if (packet is null)
                     break;
 
                 PacketContext context = new(Id, DateTime.UtcNow);
 
-                await router.DispatchAsync(packet, context, cancellationToken);
+                await router.DispatchAsync(packet, context, cancellationToken).ConfigureAwait(false);
             }
         }
     }

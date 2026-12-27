@@ -116,7 +116,7 @@ namespace Spotlight.Networking.Dispatching
                         packet,
                         context,
                         cancellationToken
-                    );
+                    ).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

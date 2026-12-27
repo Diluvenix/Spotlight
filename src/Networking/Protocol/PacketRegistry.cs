@@ -2,7 +2,7 @@
 
 namespace Spotlight.Networking.Protocol
 {
-    public static class PacketRegistry
+    internal static class PacketRegistry
     {
         private static readonly Dictionary<UInt16, Type> typesById = [];
         private static readonly Dictionary<Type, UInt16> idsByType = [];
@@ -27,7 +27,7 @@ namespace Spotlight.Networking.Protocol
             idsByType.Add(packetType, id);
         }
 
-        public static UInt16 GetId(Type packetType)
+        internal static UInt16 GetId(Type packetType)
         {
             ArgumentNullException.ThrowIfNull(packetType);
 
@@ -37,7 +37,7 @@ namespace Spotlight.Networking.Protocol
             return id;
         }
 
-        public static Type GetPacketType(UInt16 id)
+        internal static Type GetPacketType(UInt16 id)
         {
             if (!typesById.TryGetValue(id, out Type? packetType))
                 throw new PacketProtocolException($"Packet id '{id}' is not registered.");

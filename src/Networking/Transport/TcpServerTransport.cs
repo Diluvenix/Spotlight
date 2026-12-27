@@ -11,7 +11,7 @@ namespace Spotlight.Networking.Transport
         private readonly Lock lifecycleLock = new();
         private TransportState state = TransportState.Created;
 
-        public IPEndPoint LocalEndpoint
+        internal IPEndPoint LocalEndpoint
         {
             get
             {
@@ -20,7 +20,7 @@ namespace Spotlight.Networking.Transport
                 return (IPEndPoint)listener.LocalEndpoint;
             }
         }
-        public TransportState State
+        internal TransportState State
         {
             get
             {
@@ -29,7 +29,7 @@ namespace Spotlight.Networking.Transport
             }
         }
 
-        public void Start()
+        internal void Start()
         {
             lock (lifecycleLock)
             {
@@ -43,7 +43,7 @@ namespace Spotlight.Networking.Transport
             }
         }
 
-        public async ValueTask<TcpClient> AcceptClientAsync(CancellationToken cancellationToken = default)
+        internal async ValueTask<TcpClient> AcceptClientAsync(CancellationToken cancellationToken = default)
         {
             lock (lifecycleLock)
             {
@@ -57,7 +57,7 @@ namespace Spotlight.Networking.Transport
                 cancellationToken, shutdown.Token
             );
 
-            TcpClient client = await listener.AcceptTcpClientAsync(linkedTokenSource.Token);
+            TcpClient client = await listener.AcceptTcpClientAsync(linkedTokenSource.Token).ConfigureAwait(false);
             client.NoDelay = listenerOptions.NoDelay;
 
             return client;
@@ -75,7 +75,7 @@ namespace Spotlight.Networking.Transport
             state = TransportState.Stopped;
         }
 
-        public void Stop()
+        internal void Stop()
         {
             lock (lifecycleLock)
             {

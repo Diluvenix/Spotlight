@@ -2,16 +2,16 @@
 
 namespace Spotlight.Networking.Security
 {
-    internal sealed class CertificateOptions
+    public sealed class CertificateOptions
     {
-        public string CertificatePath { get; init; }
-        public string Password { get; init; }
-        public string SubjectName { get; init; }
+        public string CertificatePath { get; }
+        public string Password { get; }
+        public string SubjectName { get; }
 
-        public IReadOnlyCollection<string> DnsNames { get; init; }
-        public IReadOnlyCollection<IPAddress> IpAddresses { get; init; }
+        public IReadOnlyCollection<string> DnsNames { get; }
+        public IReadOnlyCollection<IPAddress> IpAddresses { get; }
 
-        public TimeSpan ValidityPeriod { get; init; }
+        public TimeSpan ValidityPeriod { get; }
 
         public CertificateOptions(
             string certificatePath,

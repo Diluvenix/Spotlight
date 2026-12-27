@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Security
 {
-    internal sealed class CertificateManager
+    public sealed class CertificateManager
     {
         private const int RSAKeySize = 3072;
         private const string ServerAuthenticationOid = "1.3.6.1.5.5.7.3.1";
@@ -123,8 +123,6 @@ namespace Spotlight.Networking.Security
             using RSA? rsa = certificate.GetRSAPublicKey();
             if (rsa is null || rsa.KeySize < RSAKeySize)
                 throw new InvalidOperationException($"The server certificate must use an RSA key of at least {RSAKeySize} bits.");
-            if (!certificate.HasPrivateKey)
-                throw new InvalidOperationException("The server certificate must hold a private key");
 
             X509BasicConstraintsExtension? basicConstraints =
                 certificate.Extensions.OfType<X509BasicConstraintsExtension>().FirstOrDefault();
@@ -150,7 +148,7 @@ namespace Spotlight.Networking.Security
         internal static void Save(X509Certificate2 certificate, string path, string password)
         {
             string fullPath = Path.GetFullPath(path);
-            string? directory = Path.GetDirectoryName(path);
+            string? directory = Path.GetDirectoryName(fullPath);
 
             if (directory is not null)
                 Directory.CreateDirectory(directory);

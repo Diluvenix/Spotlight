@@ -26,11 +26,11 @@ namespace Spotlight.Networking.Security
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
 
-            await semaphore.WaitAsync(cancellationToken);
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                await EnsureLoadedAsync(cancellationToken);
+                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
 
                 return certificates!.GetValueOrDefault(serverKey);
             }
@@ -47,11 +47,11 @@ namespace Spotlight.Networking.Security
 
             string normalizedFingerprint = CertificateFingerprint.Normalize(fingerprint);
 
-            await semaphore.WaitAsync(cancellationToken);
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                await EnsureLoadedAsync(cancellationToken);
+                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
 
                 DateTime now = DateTime.UtcNow;
 
@@ -63,7 +63,7 @@ namespace Spotlight.Networking.Security
                     LastSeenAtUtc = now
                 };
 
-                await SaveAsync(cancellationToken);
+                await SaveAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -75,16 +75,16 @@ namespace Spotlight.Networking.Security
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
 
-            await semaphore.WaitAsync(cancellationToken);
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                await EnsureLoadedAsync(cancellationToken);
+                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
 
                 if (!certificates!.Remove(serverKey))
                     return false;
 
-                await SaveAsync(cancellationToken);
+                await SaveAsync(cancellationToken).ConfigureAwait(false);
 
                 return true;
             }
@@ -116,10 +116,8 @@ namespace Spotlight.Networking.Security
             );
 
             CertificateStoreDocument? document = await JsonSerializer.DeserializeAsync<CertificateStoreDocument>(
-                stream,
-                jsonOptions,
-                cancellationToken
-            ) ?? throw new InvalidDataException("The certificate store is empty or invalid.");
+                stream, jsonOptions, cancellationToken
+            ).ConfigureAwait(false) ?? throw new InvalidDataException("The certificate store is empty or invalid.");
 
             if (document.Version != CertificateStoreDocument.CURRENT_VERSION)
                 throw new InvalidDataException($"Unsupported certificate store version: {document.Version}");
@@ -132,7 +130,9 @@ namespace Spotlight.Networking.Security
                     string.IsNullOrWhiteSpace(certificate.Fingerprint))
                     throw new InvalidDataException("The certificate store contains an invalid entry.");
 
-                certificates[certificate.ServerKey] = certificate;
+                certificates[certificate.ServerKey] = certificate with { 
+                    Fingerprint = CertificateFingerprint.Normalize(certificate.Fingerprint)
+                };
             }
         }
 
@@ -145,7 +145,7 @@ namespace Spotlight.Networking.Security
 
             CertificateStoreDocument document = new()
             {
-                Version = 1,
+                Version = CertificateStoreDocument.CURRENT_VERSION,
                 Certificates = [.. certificates!.Values]
             };
 
@@ -167,9 +167,9 @@ namespace Spotlight.Networking.Security
                         document,
                         jsonOptions,
                         cancellationToken
-                    );
+                    ).ConfigureAwait(false);
 
-                    await stream.FlushAsync(cancellationToken);
+                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 File.Move(temporaryPath, filePath, overwrite: true);
@@ -189,16 +189,18 @@ namespace Spotlight.Networking.Security
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
             ArgumentException.ThrowIfNullOrWhiteSpace(presentedFingerprint);
 
-            await semaphore.WaitAsync(cancellationToken);
+            string normalizedFingerprint = CertificateFingerprint.Normalize(presentedFingerprint);
+
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                await EnsureLoadedAsync(cancellationToken);
+                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
 
                 if (!certificates!.TryGetValue(serverKey, out TrustedCertificate? trusted))
                     return false;
 
-                if (!string.Equals(trusted.Fingerprint, presentedFingerprint, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(CertificateFingerprint.Normalize(trusted.Fingerprint), normalizedFingerprint))
                     return false;
 
                 certificates[serverKey] = trusted with
@@ -206,7 +208,7 @@ namespace Spotlight.Networking.Security
                     LastSeenAtUtc = DateTime.UtcNow
                 };
 
-                await SaveAsync(cancellationToken);
+                await SaveAsync(cancellationToken).ConfigureAwait(false);
 
                 return true;
             }

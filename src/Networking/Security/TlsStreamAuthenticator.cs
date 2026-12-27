@@ -2,9 +2,9 @@
 
 namespace Spotlight.Networking.Security
 {
-    public static class TlsStreamAuthenticator
+    internal static class TlsStreamAuthenticator
     {
-        public static async Task<SslStream> AuthenticateAsServerAsync(
+        internal static async Task<SslStream> AuthenticateAsServerAsync(
             Stream transport,
             SslServerAuthenticationOptions authenticationOptions,
             CancellationToken cancellationToken = default)
@@ -27,7 +27,7 @@ namespace Spotlight.Networking.Security
             return sslStream;
         }
 
-        public static async Task<SslStream> AuthenticateAsClientAsync(
+        internal static async Task<SslStream> AuthenticateAsClientAsync(
             Stream transport,
             SslClientAuthenticationOptions authenticationOptions,
             CancellationToken cancellationToken = default)

@@ -4,11 +4,11 @@ namespace Spotlight.Networking.Transport
 {
     internal readonly record struct TcpListenerOptions
     {
-        public IPEndPoint LocalEndpoint { get; }
-        public int Backlog { get; }
-        public bool NoDelay { get; }
+        internal IPEndPoint LocalEndpoint { get; }
+        internal int Backlog { get; }
+        internal bool NoDelay { get; }
 
-        public TcpListenerOptions(
+        internal TcpListenerOptions(
             IPEndPoint localEndpoint,
             int backlog = int.MaxValue,
             bool noDelay = true)
