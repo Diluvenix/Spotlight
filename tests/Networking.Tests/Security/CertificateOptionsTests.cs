@@ -8,7 +8,7 @@ namespace Spotlight.Networking.Tests.Security
         [Fact]
         public void Constructor_Valid_NoThrows()
         {
-            CertificateOptions _ = new( 
+            CertificateOptions _ = new(
                 certificatePath: "path",
                 password: "password",
                 subjectName: "sn",

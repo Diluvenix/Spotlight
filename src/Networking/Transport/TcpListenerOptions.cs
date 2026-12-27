@@ -9,8 +9,8 @@ namespace Spotlight.Networking.Transport
         public bool NoDelay { get; }
 
         public TcpListenerOptions(
-            IPEndPoint localEndpoint, 
-            int backlog = int.MaxValue, 
+            IPEndPoint localEndpoint,
+            int backlog = int.MaxValue,
             bool noDelay = true)
         {
             ArgumentNullException.ThrowIfNull(localEndpoint);

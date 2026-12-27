@@ -7,7 +7,7 @@ namespace Spotlight.Networking.Dispatching
         private sealed class SubscriptionEntry(
             long id,
             Func<IPacket, PacketContext, CancellationToken, Task> callback
-        ) 
+        )
         {
             public long Id { get; } = id;
 

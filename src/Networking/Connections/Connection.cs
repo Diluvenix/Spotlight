@@ -14,7 +14,7 @@ namespace Spotlight.Networking.Connections
 
         private readonly TcpClient tcpClient;
         private readonly SslStream secureStream;
-        
+
         private readonly Lock closeLock = new();
         private Task? closeTask;
 
@@ -52,10 +52,10 @@ namespace Spotlight.Networking.Connections
         {
             async Task CloseCoreAsync(CancellationToken cancellationToken = default)
             {
-                if (Interlocked.CompareExchange(ref state, (int)ConnectionState.Closing, (int)ConnectionState.Connected) 
+                if (Interlocked.CompareExchange(ref state, (int)ConnectionState.Closing, (int)ConnectionState.Connected)
                     != (int)ConnectionState.Connected)
                     return;
-                
+
                 cancelConnectionTokenSource.Cancel();
 
                 try
@@ -89,7 +89,7 @@ namespace Spotlight.Networking.Connections
 
 
         public static async ValueTask<Connection> CreateAsServerAsync(
-            TcpClient tcpClient, 
+            TcpClient tcpClient,
             SslServerAuthenticationOptions authenticationOptions,
             CancellationToken cancellationToken = default)
         {
@@ -168,8 +168,8 @@ namespace Spotlight.Networking.Connections
 
             try
             {
-                 await secureStream.WriteAsync(lengthData, cancellationToken).ConfigureAwait(false);   
-                 await secureStream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+                await secureStream.WriteAsync(lengthData, cancellationToken).ConfigureAwait(false);
+                await secureStream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -180,7 +180,7 @@ namespace Spotlight.Networking.Connections
         internal async ValueTask<byte[]?> ReadFrameAsync(CancellationToken cancellationToken = default)
         {
             byte[] lengthBytes = new byte[4];
-            
+
             await readFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
@@ -208,7 +208,7 @@ namespace Spotlight.Networking.Connections
         {
             ArgumentNullException.ThrowIfNull(packet);
 
-            using CancellationTokenSource cts = 
+            using CancellationTokenSource cts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
 
             byte[] payload = PacketSerializer.Serialize(packet);
@@ -217,7 +217,7 @@ namespace Spotlight.Networking.Connections
 
         public async Task<IPacket?> ReceivePacketAsync(CancellationToken cancellationToken = default)
         {
-            using CancellationTokenSource cts = 
+            using CancellationTokenSource cts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
 
             byte[]? payload = await ReadFrameAsync(cts.Token).ConfigureAwait(false);
@@ -230,7 +230,7 @@ namespace Spotlight.Networking.Connections
         {
             ArgumentNullException.ThrowIfNull(router);
 
-            using CancellationTokenSource cts = 
+            using CancellationTokenSource cts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
 
             while (!cts.IsCancellationRequested)

@@ -1,6 +1,6 @@
-﻿using System.Buffers.Binary;
+﻿using Spotlight.Networking.Protocol;
+using System.Buffers.Binary;
 using System.Text;
-using Spotlight.Networking.Protocol;
 using static Spotlight.Networking.Tests.Protocol.PacketRegistryTests;
 
 namespace Spotlight.Networking.Tests.Protocol

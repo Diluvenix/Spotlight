@@ -138,7 +138,7 @@ namespace Spotlight.Networking.Security
 
             X509EnhancedKeyUsageExtension? enhancedKeyUsage =
                 certificate.Extensions.OfType<X509EnhancedKeyUsageExtension>().FirstOrDefault();
-            bool supportsServerAuthentication = 
+            bool supportsServerAuthentication =
                 enhancedKeyUsage?.EnhancedKeyUsages.Cast<Oid>().Any(oid => oid.Value == ServerAuthenticationOid) == true;
             if (!supportsServerAuthentication)
                 throw new InvalidOperationException("The certificate is not valid for server authentication.");

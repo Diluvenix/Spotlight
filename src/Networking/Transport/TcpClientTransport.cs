@@ -25,6 +25,6 @@ namespace Spotlight.Networking.Transport
                 client.Dispose();
                 throw;
             }
-        } 
+        }
     }
 }

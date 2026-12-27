@@ -16,7 +16,7 @@ namespace Spotlight.Networking.Tests.Transport
             Task<TcpClient> acceptTask = server.AcceptTcpClientAsync(timeout.Token).AsTask();
 
             using TcpClient client = await TcpClientTransport.ConnectAsync(
-                (IPEndPoint)server.LocalEndpoint, 
+                (IPEndPoint)server.LocalEndpoint,
                 cancellationToken: timeout.Token
             );
             using TcpClient acceptedClient = await acceptTask;

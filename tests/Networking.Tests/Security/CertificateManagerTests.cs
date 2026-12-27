@@ -1,8 +1,8 @@
-﻿using System.Net;
+﻿using Spotlight.Networking.Security;
+using Spotlight.Networking.Tests.Security.Helpers;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using Spotlight.Networking.Security;
-using Spotlight.Networking.Tests.Security.Helpers;
 
 namespace Spotlight.Networking.Tests.Security;
 
@@ -210,7 +210,7 @@ public class CertificateManagerTests
         using TemporaryDirectory directory = new();
         string path = directory.GetFilePath("server.pfx");
 
-        using (X509Certificate2 certificate = 
+        using (X509Certificate2 certificate =
             TestCertificateFactory.Create(includeServerAuthentication: false))
         {
             CertificateManager.Save(certificate, path, Password);

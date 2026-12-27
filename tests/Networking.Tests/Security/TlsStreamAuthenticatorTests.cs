@@ -103,7 +103,7 @@ namespace Spotlight.Networking.Tests.Security
             Task<SslStream> clientTask = TlsStreamAuthenticator.AuthenticateAsClientAsync(
                 clientTransport, clientOptions, timeout.Token
             );
-            
+
             using SslStream serverSsl = await serverTask;
             using SslStream clientSsl = await clientTask;
 

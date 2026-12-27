@@ -58,7 +58,7 @@ namespace Spotlight.Networking.Tests.Transport
             using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
             const int clientCount = 5;
 
-            Task<TcpClient>[] acceptTasks = [.. 
+            Task<TcpClient>[] acceptTasks = [..
                 Enumerable.Range(0, clientCount)
                 .Select(_ => server.AcceptClientAsync(timeout.Token).AsTask())
             ];

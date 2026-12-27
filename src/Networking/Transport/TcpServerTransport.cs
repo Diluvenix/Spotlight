@@ -20,7 +20,7 @@ namespace Spotlight.Networking.Transport
                 return (IPEndPoint)listener.LocalEndpoint;
             }
         }
-        public TransportState State 
+        public TransportState State
         {
             get
             {
@@ -29,7 +29,7 @@ namespace Spotlight.Networking.Transport
             }
         }
 
-        public void Start() 
+        public void Start()
         {
             lock (lifecycleLock)
             {
@@ -75,7 +75,7 @@ namespace Spotlight.Networking.Transport
             state = TransportState.Stopped;
         }
 
-        public void Stop() 
+        public void Stop()
         {
             lock (lifecycleLock)
             {

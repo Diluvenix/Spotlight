@@ -40,7 +40,8 @@ namespace Spotlight.Networking.Security
             }
         }
 
-        public async Task TrustAsync(string serverKey, string fingerprint, CancellationToken cancellationToken = default) {
+        public async Task TrustAsync(string serverKey, string fingerprint, CancellationToken cancellationToken = default)
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
             ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
 
@@ -159,7 +160,8 @@ namespace Spotlight.Networking.Security
                     FileShare.None,
                     bufferSize: 4096,
                     useAsync: true)
-                ) {
+                )
+                {
                     await JsonSerializer.SerializeAsync(
                         stream,
                         document,
@@ -180,9 +182,10 @@ namespace Spotlight.Networking.Security
         }
 
         public async Task<bool> MarkSeenAsync(
-            string serverKey, string presentedFingerprint, 
+            string serverKey, string presentedFingerprint,
             CancellationToken cancellationToken = default
-        ) {
+        )
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
             ArgumentException.ThrowIfNullOrWhiteSpace(presentedFingerprint);
 

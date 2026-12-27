@@ -4,7 +4,7 @@
     {
         public PacketProtocolException(string message) : base(message) { }
 
-        public PacketProtocolException(string message, Exception innerException) 
+        public PacketProtocolException(string message, Exception innerException)
             : base(message, innerException) { }
     }
 }

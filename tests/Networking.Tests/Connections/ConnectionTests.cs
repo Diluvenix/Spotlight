@@ -2,7 +2,6 @@
 using Spotlight.Networking.Dispatching;
 using Spotlight.Networking.Protocol.Packets;
 using Spotlight.Networking.Security;
-using Spotlight.Networking.Tests.Security.Helpers;
 using Spotlight.Networking.Tests.Transport;
 using Spotlight.Networking.Transport;
 using System.Net;
@@ -33,7 +32,8 @@ public class ConnectionTests
     private static async Task<(Connection Client, Connection Server)> CreateConnectionPairAsync(
         X509Certificate2 certificate,
         CancellationToken cancellationToken
-    ) {
+    )
+    {
         using TcpServerTransport server = TcpServerTransportTests.CreateServer();
         server.Start();
         Task<TcpClient> serverTcpTask = server.AcceptClientAsync(cancellationToken).AsTask();
