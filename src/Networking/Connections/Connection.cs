@@ -22,6 +22,7 @@ namespace Spotlight.Networking.Connections
 
         private readonly SemaphoreSlim writeFrameSemaphore = new(1, 1);
         private readonly SemaphoreSlim readFrameSemaphore = new(1, 1);
+        private readonly CancellationTokenSource cancelConnectionTokenSource = new();
 
         public Guid Id { get; }
         public EndPoint? RemoteEndPoint { get; }
@@ -47,18 +48,20 @@ namespace Spotlight.Networking.Connections
             state = (int)ConnectionState.Connected;
         }
 
-        public Task CloseAsync()
+        public Task CloseAsync(CancellationToken cancellationToken = default)
         {
-            async Task CloseCoreAsync()
+            async Task CloseCoreAsync(CancellationToken cancellationToken = default)
             {
-                if (State != ConnectionState.Connected) return;
-
-                Volatile.Write(ref state, (int)ConnectionState.Closing);
+                if (Interlocked.CompareExchange(ref state, (int)ConnectionState.Closing, (int)ConnectionState.Connected) 
+                    != (int)ConnectionState.Connected)
+                    return;
+                
+                cancelConnectionTokenSource.Cancel();
+                Exception? closeException = null;
 
                 try
                 {
                     await secureStream.DisposeAsync().ConfigureAwait(false);
-                    Volatile.Write(ref state, (int)ConnectionState.Closed);
                 }
                 catch
                 {
@@ -74,14 +77,15 @@ namespace Spotlight.Networking.Connections
 
             lock (closeLock)
             {
-                closeTask ??= CloseCoreAsync();
+                closeTask ??= CloseCoreAsync(cancellationToken);
                 return closeTask;
             }
         }
 
         public async ValueTask DisposeAsync()
         {
-            await CloseAsync().ConfigureAwait(false);
+            using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+            await CloseAsync(cts.Token).ConfigureAwait(false);
         }
 
 
@@ -205,13 +209,19 @@ namespace Spotlight.Networking.Connections
         {
             ArgumentNullException.ThrowIfNull(packet);
 
+            using CancellationTokenSource cts = 
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
+
             byte[] payload = PacketSerializer.Serialize(packet);
-            await WriteFrameAsync(payload, cancellationToken).ConfigureAwait(false);
+            await WriteFrameAsync(payload, cts.Token).ConfigureAwait(false);
         }
 
         public async Task<IPacket?> ReceivePacketAsync(CancellationToken cancellationToken = default)
         {
-            byte[]? payload = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            using CancellationTokenSource cts = 
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
+
+            byte[]? payload = await ReadFrameAsync(cts.Token).ConfigureAwait(false);
 
             if (payload is null) return null;
             return PacketSerializer.Deserialize(payload);
@@ -221,7 +231,10 @@ namespace Spotlight.Networking.Connections
         {
             ArgumentNullException.ThrowIfNull(router);
 
-            while (!cancellationToken.IsCancellationRequested)
+            using CancellationTokenSource cts = 
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
+
+            while (!cts.IsCancellationRequested)
             {
                 IPacket? packet =
                     await ReceivePacketAsync(cancellationToken);

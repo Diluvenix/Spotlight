@@ -32,8 +32,8 @@ public class ConnectionTests
 
     private static async Task<(Connection Client, Connection Server)> CreateConnectionPairAsync(
         X509Certificate2 certificate,
-        CancellationToken cancellationToken)
-    {
+        CancellationToken cancellationToken
+    ) {
         using TcpServerTransport server = TcpServerTransportTests.CreateServer();
         server.Start();
         Task<TcpClient> serverTcpTask = server.AcceptClientAsync(cancellationToken).AsTask();
