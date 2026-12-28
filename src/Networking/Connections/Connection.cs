@@ -13,24 +13,30 @@ namespace Spotlight.Networking.Connections
 {
     public sealed class Connection : IAsyncDisposable
     {
+        private const int LENGTH_SIZE = sizeof(UInt32);
         private const UInt32 MAX_FRAME_SIZE = 1024 * 1024;
+        private static readonly TimeSpan shutdownTimeout = TimeSpan.FromSeconds(5);
+        private readonly byte[] lengthBuffer = new byte[LENGTH_SIZE];
+
 
         private readonly TcpClient tcpClient;
         private readonly SslStream secureStream;
 
         private readonly Lock closeLock = new();
         private Task? closeTask;
-
         private int state;
 
-        private readonly SemaphoreSlim writeFrameSemaphore = new(1, 1);
-        private readonly SemaphoreSlim readFrameSemaphore = new(1, 1);
+        private readonly SemaphoreSlim writeSemaphore = new(1, 1);
+        private readonly SemaphoreSlim readSemaphore = new(1, 1);
         private readonly CancellationTokenSource cancelConnectionTokenSource = new();
 
-        public Guid Id { get; }
+        public Guid Id { get; } = Guid.NewGuid();
         public EndPoint? RemoteEndPoint { get; }
         public ConnectionState State => (ConnectionState)Volatile.Read(ref state);
         public bool IsConnected => State == ConnectionState.Connected;
+
+        public TimeSpan FrameTimeout { get; set; } = TimeSpan.FromSeconds(30);
+        public event Action<Exception>? HandlerFailed;
 
 
         private Connection(TcpClient tcpClient, SslStream secureStream)
@@ -45,55 +51,9 @@ namespace Spotlight.Networking.Connections
             this.tcpClient = tcpClient;
             this.secureStream = secureStream;
 
-            Id = Guid.NewGuid();
             RemoteEndPoint = tcpClient.Client.RemoteEndPoint;
 
             state = (int)ConnectionState.Connected;
-        }
-
-        public Task CloseAsync(CancellationToken cancellationToken = default)
-        {
-            async Task CloseCoreAsync(CancellationToken cancellationToken = default)
-            {
-                if (Interlocked.CompareExchange(ref state, (int)ConnectionState.Closing, (int)ConnectionState.Connected)
-                    != (int)ConnectionState.Connected)
-                    return;
-
-                cancelConnectionTokenSource.Cancel();
-
-                try
-                {
-                    await secureStream.ShutdownAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (IOException) { }
-
-                try
-                {
-                    await secureStream.DisposeAsync().ConfigureAwait(false);
-                    Volatile.Write(ref state, (int)ConnectionState.Closed);
-                }
-                catch
-                {
-                    Volatile.Write(ref state, (int)ConnectionState.Faulted);
-                    throw;
-                }
-                finally
-                {
-                    tcpClient.Dispose();
-                }
-            }
-
-            lock (closeLock)
-            {
-                closeTask ??= CloseCoreAsync(cancellationToken);
-                return closeTask;
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
-            await CloseAsync(cts.Token).ConfigureAwait(false);
         }
 
         public static async ValueTask<Connection> CreateAsServerAsync(
@@ -104,27 +64,16 @@ namespace Spotlight.Networking.Connections
             ArgumentNullException.ThrowIfNull(tcpClient);
             ArgumentNullException.ThrowIfNull(authenticationOptions);
 
-            SslStream? secureStream = null;
+            SslStream secureStream = new(tcpClient.GetStream(), false);
 
             try
             {
-                secureStream = await TlsStreamAuthenticator.AuthenticateAsServerAsync(
-                    tcpClient.GetStream(), authenticationOptions, cancellationToken
-                ).ConfigureAwait(false);
-
+                await secureStream.AuthenticateAsServerAsync(authenticationOptions, cancellationToken).ConfigureAwait(false);
                 return new Connection(tcpClient, secureStream);
             }
             catch
             {
-                if (secureStream is not null)
-                {
-                    try
-                    {
-                        await secureStream.DisposeAsync().ConfigureAwait(false);
-                    }
-                    catch { }
-                }
-
+                await secureStream.DisposeAsync().ConfigureAwait(false);
                 tcpClient.Dispose();
                 throw;
             }
@@ -138,34 +87,24 @@ namespace Spotlight.Networking.Connections
             ArgumentNullException.ThrowIfNull(tcpClient);
             ArgumentNullException.ThrowIfNull(authenticationOptions);
 
-            SslStream? secureStream = null;
+            SslStream secureStream = new(tcpClient.GetStream(), false);
 
             try
             {
-                secureStream = await TlsStreamAuthenticator.AuthenticateAsClientAsync(
-                    tcpClient.GetStream(), authenticationOptions, cancellationToken
-                ).ConfigureAwait(false);
-
+                await secureStream.AuthenticateAsClientAsync(authenticationOptions, cancellationToken).ConfigureAwait(false);
                 return new Connection(tcpClient, secureStream);
             }
             catch
             {
-                if (secureStream is not null)
-                {
-                    try
-                    {
-                        await secureStream.DisposeAsync().ConfigureAwait(false);
-                    }
-                    catch { }
-                }
-
+                await secureStream.DisposeAsync().ConfigureAwait(false);
                 tcpClient.Dispose();
                 throw;
             }
         }
 
         public static async ValueTask<Connection> ConnectAsClientAsync(
-            IPEndPoint endpoint, string? expectedFingerprint, CancellationToken cancellationToken = default)
+            IPEndPoint endpoint, string? expectedFingerprint,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(endpoint);
 
@@ -203,91 +142,164 @@ namespace Spotlight.Networking.Connections
             }
         }
 
-        internal async ValueTask WriteFrameAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        public Task CloseAsync(CancellationToken cancellationToken = default)
+            => CloseOnceAsync(ConnectionState.Closing).WaitAsync(cancellationToken);
+        public async ValueTask DisposeAsync()
+            => await CloseAsync().ConfigureAwait(false);
+
+        private Task FaultAsync()
+            => CloseOnceAsync(ConnectionState.Faulted);
+
+        private Task CloseOnceAsync(ConnectionState nextState)
         {
-            ArgumentOutOfRangeException.ThrowIfZero(payload.Length);
-            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((UInt32)payload.Length, MAX_FRAME_SIZE);
+            lock (closeLock)
+            {
+                if (closeTask is null)
+                {
+                    Volatile.Write(ref state, (int)nextState);
+                    closeTask = CloseCoreAsync(graceful: nextState == ConnectionState.Closing);
+                }
+                return closeTask;
+            }
+        }
 
-            byte[] lengthData = new byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(lengthData, (UInt32)payload.Length);
-
-            await writeFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!IsConnected) throw new InvalidOperationException("Cannot write frame to an unconnected connection");
-
+        private async Task CloseCoreAsync(bool graceful)
+        {
             try
             {
-                await secureStream.WriteAsync(lengthData, cancellationToken).ConfigureAwait(false);
-                await secureStream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                if (IsConnected)
-                {
-                    await CloseAsync().ConfigureAwait(false);
-                    Volatile.Write(ref state, (int)ConnectionState.Faulted);
-                }
+                await cancelConnectionTokenSource.CancelAsync().ConfigureAwait(false);
 
-                throw;
+                if (graceful)
+                    await TryShutdownTlsAsync().ConfigureAwait(false);
+
+                await secureStream.DisposeAsync().ConfigureAwait(false);
+
+                if (graceful)
+                    Volatile.Write(ref state, (int)ConnectionState.Closed);
             }
-            catch
+            catch (Exception)
             {
-                await CloseAsync().ConfigureAwait(false);
                 Volatile.Write(ref state, (int)ConnectionState.Faulted);
-
-                throw;
             }
             finally
             {
-                writeFrameSemaphore.Release();
+                tcpClient.Dispose();
             }
+        }
+        private async Task TryShutdownTlsAsync()
+        {
+            using CancellationTokenSource timeout = new(shutdownTimeout);
+
+            try
+            {
+                await writeSemaphore.WaitAsync(timeout.Token).ConfigureAwait(false);
+
+                try
+                {
+                    await secureStream.ShutdownAsync().WaitAsync(timeout.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    writeSemaphore.Release();
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private void ThrowIfNotConnected()
+        {
+            if (!IsConnected)
+                throw new InvalidOperationException("The connection is not connected.");
+        }
+
+        private static void ValidatePayloadLength(int length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((UInt32)length, MAX_FRAME_SIZE);
+        }
+
+        private async ValueTask WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken = default)
+        {
+            await writeSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfNotConnected();
+
+                try
+                {
+                    await secureStream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    _ = FaultAsync();
+                    throw;
+                }
+            }
+            finally
+            {
+                writeSemaphore.Release();
+            }
+        }
+
+        internal ValueTask WriteFrameAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        {
+            ValidatePayloadLength(payload.Length);
+
+            byte[] frame = new byte[LENGTH_SIZE + payload.Length];
+            BinaryPrimitives.WriteUInt32BigEndian(frame, (UInt32)payload.Length);
+            payload.CopyTo(frame.AsMemory(LENGTH_SIZE));
+
+            return WriteAsync(frame, cancellationToken);
         }
 
         internal async ValueTask<byte[]?> ReadFrameAsync(CancellationToken cancellationToken = default)
         {
-            byte[] lengthBytes = new byte[4];
-
-            await readFrameSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!IsConnected) throw new InvalidOperationException("Cannot read frame from an unconnected connection");
+            await readSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                int bytesRead = await secureStream.ReadAsync(lengthBytes.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
-                if (bytesRead == 0) return null;
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfNotConnected();
 
-                await secureStream.ReadExactlyAsync(lengthBytes.AsMemory(1, 3), cancellationToken).ConfigureAwait(false);
-                UInt32 length = BinaryPrimitives.ReadUInt32BigEndian(lengthBytes);
-                if (length == 0 || length >= MAX_FRAME_SIZE)
-                    throw new InvalidFrameException($"Invalid frame length: {length} bytes.");
-
-                byte[] payload = new byte[checked((int)length)];
-                await secureStream.ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
-
-                return payload;
-            }
-            catch (OperationCanceledException)
-            {
-                if (IsConnected)
+                try
                 {
-                    await CloseAsync().ConfigureAwait(false);
-                    Volatile.Write(ref state, (int)ConnectionState.Faulted);
+                    int bytesRead = await secureStream
+                        .ReadAsync(lengthBuffer.AsMemory(0, 1), cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (bytesRead == 0)
+                    {
+                        await CloseAsync().ConfigureAwait(false);
+                        return null;
+                    }
+
+                    await secureStream
+                        .ReadExactlyAsync(lengthBuffer.AsMemory(1), cancellationToken)
+                        .ConfigureAwait(false);
+
+                    UInt32 length = BinaryPrimitives.ReadUInt32BigEndian(lengthBuffer);
+
+                    if (length == 0 || length >= MAX_FRAME_SIZE)
+                        throw new InvalidFrameException($"Invalid frame length: {length} bytes.");
+
+                    byte[] payload = new byte[length];
+                    await secureStream
+                        .ReadExactlyAsync(payload, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    return payload;
                 }
-
-                throw;
-            }
-            catch
-            {
-                await CloseAsync().ConfigureAwait(false);
-                Volatile.Write(ref state, (int)ConnectionState.Faulted);
-
-                throw;
+                catch
+                {
+                    _ = FaultAsync();
+                    throw;
+                }
             }
             finally
             {
-                readFrameSemaphore.Release();
+                readSemaphore.Release();
             }
         }
 
@@ -295,11 +307,13 @@ namespace Spotlight.Networking.Connections
         {
             ArgumentNullException.ThrowIfNull(packet);
 
+            ReadOnlyMemory<byte> frame = PacketSerializer.SerializeFrame(packet);
+            ValidatePayloadLength(frame.Length - LENGTH_SIZE);
+
             using CancellationTokenSource cts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cancelConnectionTokenSource.Token);
 
-            byte[] payload = PacketSerializer.Serialize(packet);
-            await WriteFrameAsync(payload, cts.Token).ConfigureAwait(false);
+            await WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task<IPacket?> ReceivePacketAsync(CancellationToken cancellationToken = default)
@@ -309,7 +323,6 @@ namespace Spotlight.Networking.Connections
 
             byte[]? payload = await ReadFrameAsync(cts.Token).ConfigureAwait(false);
 
-            if (payload is null) return null;
             return PacketSerializer.Deserialize(payload);
         }
 
@@ -322,16 +335,34 @@ namespace Spotlight.Networking.Connections
 
             while (!cts.IsCancellationRequested)
             {
-                IPacket? packet =
-                    await ReceivePacketAsync(cancellationToken).ConfigureAwait(false);
+                IPacket? packet;
 
-                if (packet is null)
-                    break;
+                try
+                {
+                    byte[]? payload = await ReadFrameAsync(cts.Token).ConfigureAwait(false);
+                    packet = PacketSerializer.Deserialize(payload);
+                }
+                catch (Exception) when (!cancelConnectionTokenSource.IsCancellationRequested
+                    && State is ConnectionState.Closed or ConnectionState.Closed)
+                {
+                    return;
+                }
 
-                PacketContext context = new(Id, DateTime.UtcNow);
+                if (packet is null) break;
 
-                await router.DispatchAsync(packet, context, cts.Token).ConfigureAwait(false);
+                try
+                {
+                    await router
+                        .DispatchAsync(packet, new PacketContext(Id, DateTime.UtcNow), cts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (HandlerFailed is not null && !cts.IsCancellationRequested)
+                {
+                    HandlerFailed?.Invoke(exception);
+                }
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 }

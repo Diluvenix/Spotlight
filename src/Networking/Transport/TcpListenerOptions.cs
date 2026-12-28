@@ -2,13 +2,13 @@
 
 namespace Spotlight.Networking.Transport
 {
-    internal readonly record struct TcpListenerOptions
+    public readonly record struct TcpListenerOptions
     {
-        internal IPEndPoint LocalEndpoint { get; }
-        internal int Backlog { get; }
-        internal bool NoDelay { get; }
+        public IPEndPoint LocalEndpoint { get; }
+        public int Backlog { get; }
+        public bool NoDelay { get; }
 
-        internal TcpListenerOptions(
+        public TcpListenerOptions(
             IPEndPoint localEndpoint,
             int backlog = int.MaxValue,
             bool noDelay = true)

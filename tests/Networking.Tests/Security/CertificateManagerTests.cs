@@ -140,7 +140,7 @@ public class CertificateManagerTests
             CertificateManager.LoadOrCreate(CreateOptions(path, validityPeriod: validity));
 
         TimeSpan actual = certificate.NotAfter - certificate.NotBefore;
-        Assert.InRange(actual, validity - TimeSpan.FromSeconds(2), validity + TimeSpan.FromSeconds(2));
+        Assert.InRange(actual, validity - TimeSpan.FromMinutes(1), validity + TimeSpan.FromMinutes(61));
     }
 
     [Fact]

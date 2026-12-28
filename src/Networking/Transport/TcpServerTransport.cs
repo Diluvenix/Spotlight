@@ -3,7 +3,7 @@ using System.Net.Sockets;
 
 namespace Spotlight.Networking.Transport
 {
-    internal sealed class TcpServerTransport(TcpListenerOptions listenerOptions) : IDisposable
+    public sealed class TcpServerTransport(TcpListenerOptions listenerOptions) : IDisposable
     {
         private readonly TcpListenerOptions listenerOptions = listenerOptions;
         private readonly TcpListener listener = new(listenerOptions.LocalEndpoint);
@@ -11,7 +11,7 @@ namespace Spotlight.Networking.Transport
         private readonly Lock lifecycleLock = new();
         private TransportState state = TransportState.Created;
 
-        internal IPEndPoint LocalEndpoint
+        public IPEndPoint LocalEndpoint
         {
             get
             {
@@ -29,7 +29,7 @@ namespace Spotlight.Networking.Transport
             }
         }
 
-        internal void Start()
+        public void Start()
         {
             lock (lifecycleLock)
             {
@@ -43,7 +43,7 @@ namespace Spotlight.Networking.Transport
             }
         }
 
-        internal async ValueTask<TcpClient> AcceptClientAsync(CancellationToken cancellationToken = default)
+        public async ValueTask<TcpClient> AcceptClientAsync(CancellationToken cancellationToken = default)
         {
             lock (lifecycleLock)
             {
@@ -75,7 +75,7 @@ namespace Spotlight.Networking.Transport
             state = TransportState.Stopped;
         }
 
-        internal void Stop()
+        public void Stop()
         {
             lock (lifecycleLock)
             {

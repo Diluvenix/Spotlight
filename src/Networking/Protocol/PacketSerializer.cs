@@ -6,6 +6,8 @@ namespace Spotlight.Networking.Protocol
     internal static class PacketSerializer
     {
         private const int PACKET_ID_SIZE = sizeof(UInt16);
+        private const int LENGTH_SIZE = sizeof(UInt32);
+        private const int HEADER_SIZE = PACKET_ID_SIZE + LENGTH_SIZE;
 
         private static readonly JsonSerializerOptions jsonOptions = new()
         {
@@ -14,23 +16,24 @@ namespace Spotlight.Networking.Protocol
             RespectRequiredConstructorParameters = true,
         };
 
-        internal static byte[] Serialize(IPacket packet)
+        internal static ReadOnlyMemory<byte> SerializeFrame(IPacket packet)
         {
             ArgumentNullException.ThrowIfNull(packet);
 
             UInt16 packetId = PacketRegistry.GetId(packet.GetType());
 
-            byte[] packetData = JsonSerializer.SerializeToUtf8Bytes(
-                packet, packet.GetType(), jsonOptions
-            );
+            using MemoryStream stream = new(capacity: 256);
+            stream.Position = HEADER_SIZE;
 
-            byte[] payload = new byte[PACKET_ID_SIZE + packetData.Length];
+            JsonSerializer.Serialize(stream, packet, packet.GetType(), jsonOptions);
 
-            BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(0, PACKET_ID_SIZE), packetId);
+            int frameLength = (int)stream.Length;
+            byte[] buffer = stream.GetBuffer();
 
-            packetData.CopyTo(payload.AsSpan(PACKET_ID_SIZE));
+            BinaryPrimitives.WriteUInt32BigEndian(buffer, (UInt32)(frameLength - LENGTH_SIZE));
+            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(LENGTH_SIZE), packetId);
 
-            return payload;
+            return buffer.AsMemory(0, frameLength);
         }
 
         internal static IPacket Deserialize(ReadOnlyMemory<byte> payload)

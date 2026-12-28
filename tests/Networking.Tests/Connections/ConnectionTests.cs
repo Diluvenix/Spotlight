@@ -415,16 +415,16 @@ public class ConnectionTests
         {
             const int frameCount = 100;
 
-            byte[][] expected = Enumerable
+            byte[][] expected = [.. Enumerable
                 .Range(0, frameCount)
                 .Select(i => BitConverter.GetBytes(i))
-                .ToArray();
+            ];
 
-            Task[] sends = expected
+            Task[] sends = [.. expected
                 .Select(payload => client.WriteFrameAsync(
                     payload,
                     timeout.Token).AsTask())
-                .ToArray();
+            ];
 
             await Task.WhenAll(sends);
 

@@ -10,12 +10,12 @@ namespace Spotlight.Networking.Tests.Protocol
         [Fact]
         public void Serialize_WritesPacketIdAsBigEndian()
         {
-            byte[] payload = PacketSerializer.Serialize(
+            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(
                 new FirstTestPacket("Hello")
             );
 
             ushort packetId = BinaryPrimitives.ReadUInt16BigEndian(
-                payload.AsSpan(0, 2)
+                payload.Slice(4, 2).Span
             );
 
             Assert.Equal(1, packetId);
@@ -24,11 +24,11 @@ namespace Spotlight.Networking.Tests.Protocol
         [Fact]
         public void Serialize_WritesJsonAfterPacketId()
         {
-            byte[] payload = PacketSerializer.Serialize(
+            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(
                 new FirstTestPacket("Hello")
             );
 
-            string json = Encoding.UTF8.GetString(payload, 2, payload.Length - 2);
+            string json = Encoding.UTF8.GetString(payload[6..].ToArray());
 
             Assert.Equal("""{"Message":"Hello"}""", json);
         }
@@ -38,9 +38,9 @@ namespace Spotlight.Networking.Tests.Protocol
         {
             var expected = new FirstTestPacket("Hello Spotlight!");
 
-            byte[] payload = PacketSerializer.Serialize(expected);
+            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(expected);
 
-            IPacket actual = PacketSerializer.Deserialize(payload);
+            IPacket actual = PacketSerializer.Deserialize(payload[4..]);
 
             Assert.Equal(expected, actual);
         }
@@ -50,9 +50,9 @@ namespace Spotlight.Networking.Tests.Protocol
         {
             var expected = new SecondTestPacket(42);
 
-            byte[] payload = PacketSerializer.Serialize(expected);
+            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(expected);
 
-            IPacket actual = PacketSerializer.Deserialize(payload);
+            IPacket actual = PacketSerializer.Deserialize(payload[4..]);
 
             Assert.Equal(expected, actual);
         }

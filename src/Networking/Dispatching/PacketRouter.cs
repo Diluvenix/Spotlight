@@ -25,7 +25,7 @@ namespace Spotlight.Networking.Dispatching
 
         private readonly Lock @lock = new();
 
-        private readonly Dictionary<Type, List<SubscriptionEntry>> subscriptions = [];
+        private readonly Dictionary<Type, SubscriptionEntry[]> subscriptions = [];
 
         private long nextSubscriptionId;
         private bool disposed;
@@ -50,12 +50,9 @@ namespace Spotlight.Networking.Dispatching
                 );
                 Type packetType = typeof(TPacket);
 
-                if (!subscriptions.TryGetValue(packetType, out List<SubscriptionEntry>? entries))
-                {
-                    entries = [];
-                    subscriptions.Add(packetType, entries);
-                }
-                entries.Add(entry);
+                subscriptions[packetType] = subscriptions.TryGetValue(packetType, out SubscriptionEntry[]? entries)
+                    ? [.. entries, entry]
+                    : [entry];
 
                 return new Subscription(this, packetType, id);
             }
@@ -98,10 +95,10 @@ namespace Spotlight.Networking.Dispatching
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
 
-                if (!subscriptions.TryGetValue(packet.GetType(), out List<SubscriptionEntry>? registered))
+                if (!subscriptions.TryGetValue(packet.GetType(), out SubscriptionEntry[]? registered))
                     return;
 
-                entries = [.. registered];
+                entries = registered;
             }
 
             List<Exception>? exceptions = null;
@@ -147,16 +144,15 @@ namespace Spotlight.Networking.Dispatching
                 if (!subscriptions.TryGetValue(packetType, out var entries))
                     return;
 
-                SubscriptionEntry? entry = entries.FirstOrDefault(entry => entry.Id == id);
+                int index = Array.FindIndex(entries, entry => entry.Id == id);
+                if (index < 0) return;
 
-                if (entry is null)
-                    return;
+                entries[index].Deactivate();
 
-                entry.Deactivate();
-                entries.Remove(entry);
-
-                if (entries.Count == 0)
+                if (entries.Length == 1)
                     subscriptions.Remove(packetType);
+                else
+                    subscriptions[packetType] = [.. entries[..index], .. entries[(index + 1)..]];
             }
         }
 

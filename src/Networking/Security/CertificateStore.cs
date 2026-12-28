@@ -124,7 +124,7 @@ namespace Spotlight.Networking.Security
 
             certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (TrustedCertificate certificate in document.Certificates)
+            foreach (TrustedCertificate certificate in document.Certificates ?? [])
             {
                 if (string.IsNullOrWhiteSpace(certificate.ServerKey) ||
                     string.IsNullOrWhiteSpace(certificate.Fingerprint))
