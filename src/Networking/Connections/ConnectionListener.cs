@@ -37,9 +37,11 @@ public sealed class ConnectionListener : IDisposable
                 TcpClient client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
                 _ = ServeAsync(client, handleConnection, onError, cancellationToken);
             }
-            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            catch (SocketException exception) when (!cancellationToken.IsCancellationRequested
+                && exception.SocketErrorCode != SocketError.OperationAborted)
             {
                 onError(exception);
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -77,6 +79,11 @@ public sealed class ConnectionListener : IDisposable
         {
             onError(exception);
             await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            onError(exception);
+            throw;
         }
         finally
         {
