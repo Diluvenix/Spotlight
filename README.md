@@ -12,7 +12,7 @@ Spotlight Version 2 is currently in early development. The project is being rebu
 
 ### Development Roadmap
 
-- [ ] **Networking Library**
+- [x] **Networking Library**
   - TCP communication and connection management
   - Packet framing and serialization
   - Secure communication using TLS
