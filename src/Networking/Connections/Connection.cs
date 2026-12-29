@@ -87,7 +87,7 @@ public sealed class Connection : IAsyncDisposable
         SslServerAuthenticationOptions options = new() { ServerCertificate = certificate };
 
         return AuthenticateAsync(
-            client, 
+            client,
             stream => stream.AuthenticateAsServerAsync(options, cancellationToken)
         );
     }

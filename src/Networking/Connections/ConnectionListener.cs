@@ -72,7 +72,7 @@ public sealed class ConnectionListener : IDisposable
                 await connection.DisposeAsync().ConfigureAwait(false);
             }
         }
-        catch (SocketException exception) when (!cancellationToken.IsCancellationRequested 
+        catch (SocketException exception) when (!cancellationToken.IsCancellationRequested
             && exception.SocketErrorCode != SocketError.OperationAborted)
         {
             onError(exception);

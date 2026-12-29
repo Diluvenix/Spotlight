@@ -20,7 +20,7 @@ namespace Spotlight.Networking.Security
             X509KeyStorageFlags flags = OperatingSystem.IsLinux()
                 ? X509KeyStorageFlags.EphemeralKeySet
                 : X509KeyStorageFlags.DefaultKeySet;
-            
+
             X509Certificate2 certificate = X509CertificateLoader.LoadPkcs12FromFile(
                 fullPath, password, flags
             );
@@ -56,10 +56,11 @@ namespace Spotlight.Networking.Security
 
             byte[] data = certificate.ExportPkcs12(Pkcs12ExportPbeParameters.Pbes2Aes256Sha256, password);
 
-            FileStreamOptions options = new() { 
-                Mode = FileMode.CreateNew, 
-                Access = FileAccess.Write, 
-                Share = FileShare.None 
+            FileStreamOptions options = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
             };
             if (!OperatingSystem.IsWindows())
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
