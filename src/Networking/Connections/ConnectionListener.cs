@@ -74,16 +74,9 @@ public sealed class ConnectionListener : IDisposable
                 await connection.DisposeAsync().ConfigureAwait(false);
             }
         }
-        catch (SocketException exception) when (!cancellationToken.IsCancellationRequested
-            && exception.SocketErrorCode != SocketError.OperationAborted)
+        catch (Exception exception)
         {
             onError(exception);
-            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            onError(exception);
-            throw;
         }
         finally
         {
