@@ -4,176 +4,140 @@ namespace Spotlight.Networking.Security
 {
     public sealed class CertificateStore
     {
+        private const int CURRENT_VERSION = 1;
+
+        private readonly string path;
+        private readonly Lock gate = new();
+        private Dictionary<string, TrustedCertificate>? certificates;
+        private Dictionary<string, TrustedCertificate> Certificates
+        {
+            get
+            {
+                if (certificates is null) Load();
+                return certificates!;
+            }
+            set => certificates = value;
+        }
         private static readonly JsonSerializerOptions jsonOptions = new()
         {
             WriteIndented = true,
             PropertyNameCaseInsensitive = true
         };
 
-        private readonly string filePath;
-        private readonly SemaphoreSlim semaphore = new(1, 1);
-
-        private Dictionary<string, TrustedCertificate>? certificates;
-
         public CertificateStore(string filePath)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-
-            this.filePath = Path.GetFullPath(filePath);
+            path = Path.GetFullPath(filePath);
         }
 
-        public async Task<TrustedCertificate?> GetAsync(string serverKey, CancellationToken cancellationToken = default)
+        public TrustedCertificate? Get(string serverKey)
+        {
+            lock (gate)
+                return Certificates!.GetValueOrDefault(serverKey);
+        }
+
+        public void Trust(string serverKey, string fingerprint)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
 
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
+            lock (gate)
             {
-                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-
-                return certificates!.GetValueOrDefault(serverKey);
-            }
-            finally
-            {
-                semaphore.Release();
-            }
-        }
-
-        public async Task TrustAsync(string serverKey, string fingerprint, CancellationToken cancellationToken = default)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
-            ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
-
-            string normalizedFingerprint = CertificateFingerprint.Normalize(fingerprint);
-
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
-            {
-                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-
                 DateTime now = DateTime.UtcNow;
-
-                certificates![serverKey] = new TrustedCertificate
+                Certificates[serverKey] = new TrustedCertificate()
                 {
+                    Fingerprint = CertificateFingerprint.Normalize(fingerprint),
                     ServerKey = serverKey,
-                    Fingerprint = normalizedFingerprint,
                     TrustedAtUtc = now,
-                    LastSeenAtUtc = now
+                    LastSeenAtUtc = now,
                 };
-
-                await SaveAsync(cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                semaphore.Release();
+                Save();
             }
         }
 
-        public async Task<bool> RemoveAsync(string serverKey, CancellationToken cancellationToken = default)
+        public bool Remove(string serverKey)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
-
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
+            lock (gate)
             {
-                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-
-                if (!certificates!.Remove(serverKey))
+                if (!Certificates.Remove(serverKey))
                     return false;
 
-                await SaveAsync(cancellationToken).ConfigureAwait(false);
-
+                Save();
                 return true;
-            }
-            finally
-            {
-                semaphore.Release();
             }
         }
 
-        private async Task EnsureLoadedAsync(CancellationToken cancellationToken)
+        public bool MarkSeen(string serverKey, string fingerprint)
         {
-            if (certificates is not null)
-                return;
-
-            if (!File.Exists(filePath))
+            lock (gate)
             {
-                certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
+                if (!Certificates.TryGetValue(serverKey, out TrustedCertificate? trustedCertificate))
+                    return false;
 
+                if (!string.Equals(
+                    CertificateFingerprint.Normalize(trustedCertificate.Fingerprint),
+                    CertificateFingerprint.Normalize(fingerprint)
+                ))
+                    return false;
+
+                Certificates[serverKey] = trustedCertificate with
+                {
+                    LastSeenAtUtc = DateTime.UtcNow
+                };
+
+                Save();
+                return true;
+            }
+        }
+
+        private void Load()
+        {
+            if (Certificates is not null) return;
+
+            if (!File.Exists(path))
+            {
+                Certificates = new(StringComparer.OrdinalIgnoreCase);
                 return;
             }
 
-            await using FileStream stream = new(
-                filePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 4096,
-                useAsync: true
-            );
+            CertificateStoreDocument document = JsonSerializer.Deserialize<CertificateStoreDocument>(
+                File.ReadAllBytes(path), jsonOptions
+            ) ?? throw new InvalidDataException("The certificate store is invalid.");
 
-            CertificateStoreDocument? document = await JsonSerializer.DeserializeAsync<CertificateStoreDocument>(
-                stream, jsonOptions, cancellationToken
-            ).ConfigureAwait(false) ?? throw new InvalidDataException("The certificate store is empty or invalid.");
-
-            if (document.Version != CertificateStoreDocument.CURRENT_VERSION)
+            if (document.Version != CURRENT_VERSION)
                 throw new InvalidDataException($"Unsupported certificate store version: {document.Version}");
 
-            certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (TrustedCertificate certificate in document.Certificates ?? [])
+            Certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
+            foreach (TrustedCertificate certificate in document.Certificates)
             {
                 if (string.IsNullOrWhiteSpace(certificate.ServerKey) ||
                     string.IsNullOrWhiteSpace(certificate.Fingerprint))
                     throw new InvalidDataException("The certificate store contains an invalid entry.");
 
-                certificates[certificate.ServerKey] = certificate with
+                Certificates[certificate.ServerKey] = certificate with
                 {
                     Fingerprint = CertificateFingerprint.Normalize(certificate.Fingerprint)
                 };
             }
         }
 
-        private async Task SaveAsync(CancellationToken cancellationToken)
+        private void Save()
         {
-            string? directory = Path.GetDirectoryName(filePath);
-
-            if (directory is not null)
-                Directory.CreateDirectory(directory);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string temporaryPath = path + ".tmp";
 
             CertificateStoreDocument document = new()
             {
-                Version = CertificateStoreDocument.CURRENT_VERSION,
-                Certificates = [.. certificates!.Values]
+                Version = CURRENT_VERSION,
+                Certificates = [.. Certificates.Values]
             };
-
-            string temporaryPath = filePath + ".tmp";
 
             try
             {
-                await using (FileStream stream = new(
+                File.WriteAllBytes(
                     temporaryPath,
-                    FileMode.Create,
-                    FileAccess.Write,
-                    FileShare.None,
-                    bufferSize: 4096,
-                    useAsync: true)
-                )
-                {
-                    await JsonSerializer.SerializeAsync(
-                        stream,
-                        document,
-                        jsonOptions,
-                        cancellationToken
-                    ).ConfigureAwait(false);
-
-                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                File.Move(temporaryPath, filePath, overwrite: true);
+                    JsonSerializer.SerializeToUtf8Bytes(document, jsonOptions)
+                );
+                File.Move(temporaryPath, path, overwrite: true);
             }
             catch
             {
@@ -187,41 +151,10 @@ namespace Spotlight.Networking.Security
             }
         }
 
-        public async Task<bool> MarkSeenAsync(
-            string serverKey, string presentedFingerprint,
-            CancellationToken cancellationToken = default
-        )
+        private record class CertificateStoreDocument
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
-            ArgumentException.ThrowIfNullOrWhiteSpace(presentedFingerprint);
-
-            string normalizedFingerprint = CertificateFingerprint.Normalize(presentedFingerprint);
-
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
-            {
-                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-
-                if (!certificates!.TryGetValue(serverKey, out TrustedCertificate? trusted))
-                    return false;
-
-                if (!string.Equals(CertificateFingerprint.Normalize(trusted.Fingerprint), normalizedFingerprint))
-                    return false;
-
-                certificates[serverKey] = trusted with
-                {
-                    LastSeenAtUtc = DateTime.UtcNow
-                };
-
-                await SaveAsync(cancellationToken).ConfigureAwait(false);
-
-                return true;
-            }
-            finally
-            {
-                semaphore.Release();
-            }
+            public required int Version { get; set; }
+            public required TrustedCertificate[] Certificates { get; set; }
         }
     }
 }

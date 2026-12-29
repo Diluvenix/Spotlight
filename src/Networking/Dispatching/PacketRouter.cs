@@ -1,196 +1,75 @@
-﻿using Spotlight.Networking.Protocol;
+﻿using Spotlight.Networking.Connections;
+using Spotlight.Networking.Protocol;
 
-namespace Spotlight.Networking.Dispatching
+namespace Spotlight.Networking.Dispatching;
+
+public sealed class PacketRouter(Action<Exception> onHandlerError)
 {
-    public sealed class PacketRouter : IDisposable
+    private delegate Task Handler(IPacket packet, Connection connection, CancellationToken cancellationToken);
+    private readonly Lock gate = new();
+
+    private readonly Dictionary<Type, Handler[]> handlers = [];
+
+    public IDisposable Subscribe<TPacket>(Func<TPacket, Connection, CancellationToken, Task> callback)
+        where TPacket : IPacket
     {
-        private sealed class SubscriptionEntry(
-            long id,
-            Func<IPacket, PacketContext, CancellationToken, Task> callback
-        )
+        ArgumentNullException.ThrowIfNull(callback);
+        Type type = typeof(TPacket);
+        if (type.IsAbstract)
+            throw new ArgumentException("A concrete packet type is required.", nameof(TPacket));
+
+        Handler handler = (packet, connection, token) => callback((TPacket)packet, connection, token);
+
+        lock (gate)
+            handlers[type] = [.. handlers.GetValueOrDefault(type, []), handler];
+
+        return new Subscription(() =>
         {
-            public long Id { get; } = id;
+            lock (gate)
+                handlers[type] = [.. handlers[type].Where(other => other != handler)];
+        });
+    }
 
-            public Func<IPacket, PacketContext, CancellationToken, Task> Callback { get; } = callback;
+    public IDisposable Subscribe<TPacket>(Func<TPacket, Task> callback)
+        where TPacket : IPacket
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return Subscribe<TPacket>((packet, _, _) => callback(packet));
+    }
 
-            private int active = 1;
+    public IDisposable Subscribe<TPacket>(Action<TPacket> callback)
+        where TPacket : IPacket
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return Subscribe<TPacket>((packet, _, _) => { callback(packet); return Task.CompletedTask; });
+    }
 
-            public bool IsActive => Volatile.Read(ref active) == 1;
 
-            public void Deactivate()
+    internal async Task DispatchAsync(
+        IPacket packet, Connection connection, CancellationToken cancellationToken)
+    {
+        Handler[]? current;
+
+        lock (gate)
+            handlers.TryGetValue(packet.GetType(), out current);
+
+        foreach (Handler handler in current ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
             {
-                Interlocked.Exchange(ref active, 0);
+                await handler(packet, connection, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                onHandlerError(exception);
             }
         }
+    }
 
-        private readonly Lock @lock = new();
-
-        private readonly Dictionary<Type, SubscriptionEntry[]> subscriptions = [];
-
-        private long nextSubscriptionId;
-        private bool disposed;
-
-        public IDisposable Subscribe<TPacket>(Func<TPacket, PacketContext, CancellationToken, Task> callback)
-            where TPacket : IPacket
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-            if (typeof(TPacket).IsInterface || typeof(TPacket).IsAbstract)
-                throw new ArgumentException("Provided Type should not be Interface or Abstract", nameof(TPacket));
-
-            lock (@lock)
-            {
-                ObjectDisposedException.ThrowIf(disposed, this);
-
-                long id = ++nextSubscriptionId;
-
-                SubscriptionEntry entry = new(
-                    id,
-                    (packet, context, cancellationToken) =>
-                        callback((TPacket)packet, context, cancellationToken)
-                );
-                Type packetType = typeof(TPacket);
-
-                subscriptions[packetType] = subscriptions.TryGetValue(packetType, out SubscriptionEntry[]? entries)
-                    ? [.. entries, entry]
-                    : [entry];
-
-                return new Subscription(this, packetType, id);
-            }
-        }
-
-        public IDisposable Subscribe<TPacket>(Func<TPacket, Task> callback)
-            where TPacket : IPacket
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-
-            return Subscribe<TPacket>((packet, _, _) => callback(packet));
-        }
-
-        public IDisposable Subscribe<TPacket>(Action<TPacket> callback)
-            where TPacket : IPacket
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-
-            return Subscribe<TPacket>(
-                (packet, _, _) =>
-                {
-                    callback(packet);
-                    return Task.CompletedTask;
-                }
-            );
-        }
-
-        public async Task DispatchAsync(
-            IPacket packet,
-            PacketContext context,
-            CancellationToken cancellationToken = default
-        )
-        {
-            ArgumentNullException.ThrowIfNull(packet);
-            ArgumentNullException.ThrowIfNull(context);
-
-            SubscriptionEntry[] entries;
-
-            lock (@lock)
-            {
-                ObjectDisposedException.ThrowIf(disposed, this);
-
-                if (!subscriptions.TryGetValue(packet.GetType(), out SubscriptionEntry[]? registered))
-                    return;
-
-                entries = registered;
-            }
-
-            List<Exception>? exceptions = null;
-
-            foreach (SubscriptionEntry entry in entries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (!entry.IsActive) continue;
-
-                try
-                {
-                    await entry.Callback(
-                        packet,
-                        context,
-                        cancellationToken
-                    ).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    exceptions ??= [];
-                    exceptions.Add(exception);
-                }
-            }
-
-            if (exceptions is not null)
-            {
-                throw new AggregateException(
-                    $"One or more subscribers failed while handling {packet.GetType().Name}.",
-                    exceptions
-                );
-            }
-        }
-
-        private void Unsubscribe(Type packetType, long id)
-        {
-            lock (@lock)
-            {
-                if (!subscriptions.TryGetValue(packetType, out var entries))
-                    return;
-
-                int index = Array.FindIndex(entries, entry => entry.Id == id);
-                if (index < 0) return;
-
-                entries[index].Deactivate();
-
-                if (entries.Length == 1)
-                    subscriptions.Remove(packetType);
-                else
-                    subscriptions[packetType] = [.. entries[..index], .. entries[(index + 1)..]];
-            }
-        }
-
-        public void Dispose()
-        {
-            lock (@lock)
-            {
-                if (disposed)
-                    return;
-
-                disposed = true;
-
-                foreach (var entries in subscriptions.Values)
-                {
-                    foreach (SubscriptionEntry entry in entries)
-                        entry.Deactivate();
-                }
-
-                subscriptions.Clear();
-            }
-        }
-
-        private sealed class Subscription(
-            PacketRouter router,
-            Type packetType,
-            long id
-        ) : IDisposable
-        {
-            private PacketRouter? router = router;
-
-            private readonly Type packetType = packetType;
-            private readonly long id = id;
-
-            public void Dispose()
-            {
-                Interlocked.Exchange(ref router, null)?
-                    .Unsubscribe(packetType, id);
-            }
-        }
+    private sealed class Subscription(Action unsubscribe) : IDisposable
+    {
+        public void Dispose() => unsubscribe();
     }
 }

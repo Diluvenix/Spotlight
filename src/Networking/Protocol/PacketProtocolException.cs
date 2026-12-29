@@ -1,10 +1,4 @@
-﻿namespace Spotlight.Networking.Protocol
-{
-    public sealed class PacketProtocolException : Exception
-    {
-        public PacketProtocolException(string message) : base(message) { }
+﻿namespace Spotlight.Networking.Protocol;
 
-        public PacketProtocolException(string message, Exception innerException)
-            : base(message, innerException) { }
-    }
-}
+public sealed class PacketProtocolException(string message, Exception? innerException = null)
+    : Exception(message, innerException);
