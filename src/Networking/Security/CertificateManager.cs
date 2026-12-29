@@ -10,7 +10,7 @@ namespace Spotlight.Networking.Security
         public static X509Certificate2 LoadOrCreate(string path, string password)
         {
             ArgumentNullException.ThrowIfNull(path);
-            ArgumentNullException.ThrowIfNull(password);
+            ArgumentException.ThrowIfNullOrWhiteSpace(password);
 
             string fullPath = Path.GetFullPath(path);
 

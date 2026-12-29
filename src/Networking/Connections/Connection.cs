@@ -6,7 +6,6 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Connections;
@@ -53,10 +52,7 @@ public sealed class Connection : IAsyncDisposable
                     return false;
 
                 string actual = CertificateFingerprint.Calculate(serverCertificate);
-                if (CryptographicOperations.FixedTimeEquals(
-                    Convert.FromHexString(actual),
-                    Convert.FromHexString(expected ?? "")
-                ))
+                if (expected is not null && actual == expected)
                     return true;
 
                 rejected = actual;

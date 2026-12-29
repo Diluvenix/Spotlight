@@ -32,8 +32,15 @@ public sealed class ConnectionListener : IDisposable
 
         while (true)
         {
-            TcpClient client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
-            _ = ServeAsync(client, handleConnection, onError, cancellationToken);
+            try
+            {
+                TcpClient client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                _ = ServeAsync(client, handleConnection, onError, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                onError(exception);
+            }
         }
     }
 
@@ -69,6 +76,10 @@ public sealed class ConnectionListener : IDisposable
         {
             if (!cancellationToken.IsCancellationRequested)
                 onError(exception);
+        }
+        finally
+        {
+            client.Dispose();
         }
     }
 

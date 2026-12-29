@@ -21,6 +21,7 @@ namespace Spotlight.Networking.Security
         private static readonly JsonSerializerOptions jsonOptions = new()
         {
             WriteIndented = true,
+            RespectNullableAnnotations = true,
             PropertyNameCaseInsensitive = true
         };
 
@@ -91,48 +92,57 @@ namespace Spotlight.Networking.Security
 
         private void Load()
         {
-            if (Certificates is not null) return;
+            if (certificates is not null) return;
 
             if (!File.Exists(path))
             {
-                Certificates = new(StringComparer.OrdinalIgnoreCase);
+                certificates = new(StringComparer.OrdinalIgnoreCase);
                 return;
             }
 
-            CertificateStoreDocument document = JsonSerializer.Deserialize<CertificateStoreDocument>(
-                File.ReadAllBytes(path), jsonOptions
-            ) ?? throw new InvalidDataException("The certificate store is invalid.");
-
-            if (document.Version != CURRENT_VERSION)
-                throw new InvalidDataException($"Unsupported certificate store version: {document.Version}");
-
-            Certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
-            foreach (TrustedCertificate certificate in document.Certificates)
+            try
             {
-                if (string.IsNullOrWhiteSpace(certificate.ServerKey) ||
-                    string.IsNullOrWhiteSpace(certificate.Fingerprint))
-                    throw new InvalidDataException("The certificate store contains an invalid entry.");
+                CertificateStoreDocument document = JsonSerializer.Deserialize<CertificateStoreDocument>(
+                    File.ReadAllBytes(path), jsonOptions
+                ) ?? throw new InvalidDataException("The certificate store is invalid.");
 
-                Certificates[certificate.ServerKey] = certificate with
+                if (document.Version != CURRENT_VERSION)
+                    throw new InvalidDataException($"Unsupported certificate store version: {document.Version}");
+
+                certificates = new Dictionary<string, TrustedCertificate>(StringComparer.OrdinalIgnoreCase);
+                foreach (TrustedCertificate certificate in document.Certificates)
                 {
-                    Fingerprint = CertificateFingerprint.Normalize(certificate.Fingerprint)
-                };
+                    if (string.IsNullOrWhiteSpace(certificate.ServerKey) ||
+                        string.IsNullOrWhiteSpace(certificate.Fingerprint))
+                        throw new InvalidDataException("The certificate store contains an invalid entry.");
+
+                    certificates[certificate.ServerKey] = certificate with
+                    {
+                        Fingerprint = CertificateFingerprint.Normalize(certificate.Fingerprint)
+                    };
+                }
+            }
+            catch
+            {
+                certificates = null;
+                throw;
             }
         }
 
         private void Save()
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temporaryPath = path + ".tmp";
-
-            CertificateStoreDocument document = new()
-            {
-                Version = CURRENT_VERSION,
-                Certificates = [.. Certificates.Values]
-            };
 
             try
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+                CertificateStoreDocument document = new()
+                {
+                    Version = CURRENT_VERSION,
+                    Certificates = [.. Certificates.Values]
+                };
+
                 File.WriteAllBytes(
                     temporaryPath,
                     JsonSerializer.SerializeToUtf8Bytes(document, jsonOptions)
