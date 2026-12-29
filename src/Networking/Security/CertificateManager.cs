@@ -3,10 +3,34 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Spotlight.Networking.Security
 {
+    /// <summary>Provides the certificate of the server.</summary>
     public static class CertificateManager
     {
         private const int RSA_KEY_SIZE = 3072;
 
+        /// <summary>
+        /// Loads the server certificate from a PFX file. If the file does not exist, a self-signed
+        /// certificate is created first.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A new certificate uses RSA with 3072 bits and is valid for two years. It contains no DNS
+        /// names or IP addresses, because clients pin its fingerprint.
+        /// </para>
+        /// <para>
+        /// To renew it, delete the file. Clients then have to confirm the new fingerprint.
+        /// </para>
+        /// </remarks>
+        /// <param name="path">Path of the PFX file. It contains the private key and must be kept secret.</param>
+        /// <param name="password">Password of the file. Do not keep it in the source code.</param>
+        /// <returns>The certificate with its private key. The caller must dispose it.</returns>
+        /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentException">The password is empty.</exception>
+        /// <exception cref="CryptographicException">The file is damaged or the password is wrong.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The certificate is expired, not yet valid or has no private key.
+        /// </exception>
+        /// <exception cref="IOException">The file could not be read or written.</exception>
         public static X509Certificate2 LoadOrCreate(string path, string password)
         {
             ArgumentNullException.ThrowIfNull(path);

@@ -2,13 +2,45 @@
 
 namespace Spotlight.Networking.Security
 {
+    /// <summary>Stores the trusted certificate fingerprint of each server in a JSON file.</summary>
+    /// <remarks>
+    /// <para>
+    /// Server keys are chosen by the caller, for example "host:port", and are case-insensitive.
+    /// </para>
+    /// <para>
+    /// One instance is thread-safe. Do not use several instances or processes on the same file.
+    /// File access is synchronous.
+    /// </para>
+    /// <para>
+    /// All methods can throw <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>
+    /// on file errors, and <see cref="JsonException"/> or <see cref="InvalidDataException"/> if the
+    /// file is damaged.
+    /// </para>
+    /// </remarks>
     public sealed class CertificateStore
     {
         private const int CURRENT_VERSION = 1;
 
+        private static readonly JsonSerializerOptions jsonOptions = new()
+        {
+            WriteIndented = true,
+            RespectNullableAnnotations = true,
+            PropertyNameCaseInsensitive = true
+        };
+
         private readonly string path;
         private readonly Lock gate = new();
         private Dictionary<string, TrustedCertificate>? certificates;
+
+        /// <summary>Creates a store. The file is read on first use and created on first change.</summary>
+        /// <param name="filePath">Path of the JSON file.</param>
+        /// <exception cref="ArgumentException"><paramref name="filePath"/> is null or empty.</exception>
+        public CertificateStore(string filePath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+            path = Path.GetFullPath(filePath);
+        }
+
         private Dictionary<string, TrustedCertificate> Certificates
         {
             get
@@ -18,55 +50,25 @@ namespace Spotlight.Networking.Security
             }
             set => certificates = value;
         }
-        private static readonly JsonSerializerOptions jsonOptions = new()
-        {
-            WriteIndented = true,
-            RespectNullableAnnotations = true,
-            PropertyNameCaseInsensitive = true
-        };
 
-        public CertificateStore(string filePath)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-            path = Path.GetFullPath(filePath);
-        }
-
+        /// <summary>Gets the trusted certificate of a server.</summary>
+        /// <param name="serverKey">Key of the server.</param>
+        /// <returns>The entry, or <see langword="null"/> if the server is unknown.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="serverKey"/> is <see langword="null"/>.</exception>
         public TrustedCertificate? Get(string serverKey)
         {
             lock (gate)
                 return Certificates!.GetValueOrDefault(serverKey);
         }
 
-        public void Trust(string serverKey, string fingerprint)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
-
-            lock (gate)
-            {
-                DateTime now = DateTime.UtcNow;
-                Certificates[serverKey] = new TrustedCertificate()
-                {
-                    Fingerprint = CertificateFingerprint.Normalize(fingerprint),
-                    ServerKey = serverKey,
-                    TrustedAtUtc = now,
-                    LastSeenAtUtc = now,
-                };
-                Save();
-            }
-        }
-
-        public bool Remove(string serverKey)
-        {
-            lock (gate)
-            {
-                if (!Certificates.Remove(serverKey))
-                    return false;
-
-                Save();
-                return true;
-            }
-        }
-
+        /// <summary>Updates the last-seen time after a successful connection.</summary>
+        /// <param name="serverKey">Key of the server.</param>
+        /// <param name="fingerprint">Fingerprint the server presented.</param>
+        /// <returns>
+        /// <see langword="false"/> if the server is unknown or the fingerprint does not match.
+        /// </returns>
+        /// <exception cref="ArgumentNullException"><paramref name="serverKey"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentException"><paramref name="fingerprint"/> is invalid for a known server.</exception>
         public bool MarkSeen(string serverKey, string fingerprint)
         {
             lock (gate)
@@ -87,6 +89,45 @@ namespace Spotlight.Networking.Security
 
                 Save();
                 return true;
+            }
+        }
+
+        /// <summary>Removes the trust for a server.</summary>
+        /// <param name="serverKey">Key of the server.</param>
+        /// <returns><see langword="false"/> if the server was unknown.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="serverKey"/> is <see langword="null"/>.</exception>
+        public bool Remove(string serverKey)
+        {
+            lock (gate)
+            {
+                if (!Certificates.Remove(serverKey))
+                    return false;
+
+                Save();
+                return true;
+            }
+        }
+
+        /// <summary>Trusts a fingerprint for a server, replacing any existing entry.</summary>
+        /// <remarks>Only call this after the user has confirmed the fingerprint.</remarks>
+        /// <param name="serverKey">Key of the server.</param>
+        /// <param name="fingerprint">SHA-256 fingerprint, with or without separators.</param>
+        /// <exception cref="ArgumentException">An argument is empty or the fingerprint is invalid.</exception>
+        public void Trust(string serverKey, string fingerprint)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
+
+            lock (gate)
+            {
+                DateTime now = DateTime.UtcNow;
+                Certificates[serverKey] = new TrustedCertificate()
+                {
+                    Fingerprint = CertificateFingerprint.Normalize(fingerprint),
+                    ServerKey = serverKey,
+                    TrustedAtUtc = now,
+                    LastSeenAtUtc = now,
+                };
+                Save();
             }
         }
 
