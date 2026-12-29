@@ -1,490 +1,213 @@
-﻿using Spotlight.Networking.Connections;
+﻿using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using Spotlight.Networking.Connections;
 using Spotlight.Networking.Dispatching;
 using Spotlight.Networking.Protocol.Packets;
 using Spotlight.Networking.Security;
-using Spotlight.Networking.Tests.Transport;
-using Spotlight.Networking.Transport;
-using System.Net;
-using System.Net.Security;
-using System.Net.Sockets;
-using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
+using Spotlight.Networking.Tests.Helpers;
 
 namespace Spotlight.Networking.Tests.Connections;
 
 public class ConnectionTests
 {
-    private static X509Certificate2 CreateTestCertificate()
-    {
-        using X509Certificate2 originalCertificate = CertificateManager.Create(
-            new CertificateOptions(
-                "file", "password",
-                "CN=Spotlight Test Server",
-                ["localhost"], [IPAddress.Loopback], TimeSpan.FromMinutes(10)
-            )
-        );
+    private static readonly TimeSpan timeout = TestEnvironment.Timeout;
 
-        return X509CertificateLoader.LoadPkcs12(
-            originalCertificate.Export(X509ContentType.Pkcs12, "pwd"), "pwd"
-        );
+    private static (PacketRouter Router, ChannelReader<string> Messages) CreateCollector()
+    {
+        Channel<string> messages = Channel.CreateUnbounded<string>();
+        PacketRouter router = new(exception => messages.Writer.TryComplete(exception));
+        router.Subscribe<TextMessagePacket>(packet => { messages.Writer.TryWrite(packet.Message); });
+
+        return (router, messages.Reader);
     }
 
-    private static async Task<(Connection Client, Connection Server)> CreateConnectionPairAsync(
-        X509Certificate2 certificate,
-        CancellationToken cancellationToken
-    )
-    {
-        using TcpServerTransport server = TcpServerTransportTests.CreateServer();
-        server.Start();
-        Task<TcpClient> serverTcpTask = server.AcceptClientAsync(cancellationToken).AsTask();
-        TcpClient clientTcp = (
-            await TcpClientTransport.ConnectAsync(server.LocalEndpoint, cancellationToken: cancellationToken)
-        );
-        TcpClient serverTcp = await serverTcpTask;
-
-        SslServerAuthenticationOptions serverOptions = new() { ServerCertificate = certificate };
-        SslClientAuthenticationOptions clientOptions = new()
-        {
-            TargetHost = "localhost",
-            RemoteCertificateValidationCallback = (_, presentedCertificate, _, _) => presentedCertificate is not null
-        };
-
-        Task<Connection> serverTask = Connection.CreateAsServerAsync(serverTcp, serverOptions, cancellationToken).AsTask();
-        Task<Connection> clientTask = Connection.CreateAsClientAsync(clientTcp, clientOptions, cancellationToken).AsTask();
-
-        return (await clientTask, await serverTask);
-    }
-
+    private static ValueTask<string> ReadAsync(ChannelReader<string> messages)
+        => new(messages.ReadAsync().AsTask().WaitAsync(timeout));
 
     [Fact]
-    public async Task CreateAsClientAndServerAsync_CreatesConnectedConnections()
+    public async Task SendAsync_DeliversPacketsInBothDirections()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using X509Certificate2 certificate = CreateTestCertificate();
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        (PacketRouter? Router, ChannelReader<string>? Messages) = CreateCollector();
+        (PacketRouter Router, ChannelReader<string> Messages) server = CreateCollector();
+        _ = pair.Client.RunAsync(Router);
+        _ = pair.Server.RunAsync(server.Router);
 
-        (Connection client, Connection server) = await CreateConnectionPairAsync(
-            certificate,
-            timeout.Token
-        );
+        await pair.Client.SendAsync(new TextMessagePacket("ping"));
+        await pair.Server.SendAsync(new TextMessagePacket("pong"));
 
-        await using (client)
-        await using (server)
-        {
-            Assert.NotEqual(Guid.Empty, client.Id);
-            Assert.NotEqual(Guid.Empty, server.Id);
-            Assert.NotEqual(client.Id, server.Id);
-
-            Assert.Equal(ConnectionState.Connected, client.State);
-            Assert.Equal(ConnectionState.Connected, server.State);
-
-            Assert.True(client.IsConnected);
-            Assert.True(server.IsConnected);
-
-            Assert.NotNull(client.RemoteEndPoint);
-            Assert.NotNull(server.RemoteEndPoint);
-        }
+        Assert.Equal("ping", await ReadAsync(server.Messages));
+        Assert.Equal("pong", await ReadAsync(Messages));
     }
 
     [Fact]
-    public async Task CloseAsync_WhenCalledMultipleTimes_ClosesConnectionOnlyOnce()
+    public async Task SendAsync_PreservesOrderAndLargePackets()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using X509Certificate2 certificate = CreateTestCertificate();
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        (PacketRouter? Router, ChannelReader<string>? Messages) = CreateCollector();
+        _ = pair.Server.RunAsync(Router);
+        string[] expected = ["first", new string('x', 500_000), "last"];
 
-        (Connection client, Connection server) = await CreateConnectionPairAsync(
-            certificate,
-            timeout.Token
-        );
+        foreach (string message in expected)
+            await pair.Client.SendAsync(new TextMessagePacket(message)).WaitAsync(timeout);
 
-        await using (client)
-        await using (server)
-        {
-            Task firstClose = client.CloseAsync();
-            Task secondClose = client.CloseAsync();
-
-            // Both callers receive the same close operation.
-            Assert.Same(firstClose, secondClose);
-
-            await Task.WhenAll(firstClose, secondClose);
-
-            Assert.Equal(ConnectionState.Closed, client.State);
-            Assert.False(client.IsConnected);
-        }
+        foreach (string message in expected)
+            Assert.Equal(message, await ReadAsync(Messages));
     }
 
     [Fact]
-    public async Task CloseAsync_WhenCalledConcurrently_ReturnsSameCloseTask()
+    public async Task SendAsync_ConcurrentCalls_DoNotMixFrames()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using X509Certificate2 certificate = CreateTestCertificate();
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        (PacketRouter? Router, ChannelReader<string>? Messages) = CreateCollector();
+        _ = pair.Server.RunAsync(Router);
+        string[] expected = [.. Enumerable.Range(0, 50).Select(i => $"{i:D2}-{new string('x', 20_000)}")];
 
-        (Connection client, Connection server) = await CreateConnectionPairAsync(
-            certificate,
-            timeout.Token
-        );
+        await Task.WhenAll(expected.Select(message => pair.Client.SendAsync(new TextMessagePacket(message))))
+            .WaitAsync(timeout);
 
-        await using (client)
-        await using (server)
-        {
-            Task[] closeTasks = [.. Enumerable
-                .Range(0, 10)
-                .Select(_ => client.CloseAsync())
-            ];
+        List<string> received = [];
+        foreach (string _ in expected)
+            received.Add(await ReadAsync(Messages));
 
-            Task firstTask = closeTasks[0];
-
-            Assert.All(closeTasks, task => Assert.Same(firstTask, task));
-
-            await Task.WhenAll(closeTasks);
-
-            Assert.Equal(ConnectionState.Closed, client.State);
-            Assert.False(client.IsConnected);
-        }
+        Assert.Equal(expected, received.Order());
     }
 
     [Fact]
-    public async Task DisposeAsync_ClosesConnection()
+    public async Task RunAsync_HandlerCanReplyOnSameConnection()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using X509Certificate2 certificate = CreateTestCertificate();
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        (PacketRouter? Router, ChannelReader<string>? Messages) = CreateCollector();
+        PacketRouter serverRouter = new(_ => { });
+        serverRouter.Subscribe<TextMessagePacket>(
+            (packet, sender, token) => sender.SendAsync(new TextMessagePacket($"re: {packet.Message}"), token));
+        _ = pair.Client.RunAsync(Router);
+        _ = pair.Server.RunAsync(serverRouter);
 
-        (Connection client, Connection server) = await CreateConnectionPairAsync(
-            certificate,
-            timeout.Token
-        );
+        await pair.Client.SendAsync(new TextMessagePacket("hi"));
 
-        await client.DisposeAsync();
-
-        Assert.Equal(ConnectionState.Closed, client.State);
-        Assert.False(client.IsConnected);
-
-        await server.DisposeAsync();
+        Assert.Equal("re: hi", await ReadAsync(Messages));
     }
 
     [Fact]
-    public async Task CreateAsClientAsync_WhenCertificateIsRejected_DisposesTcpClient()
+    public async Task DisposeAsync_EndsBothReceiveLoopsNormally()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using X509Certificate2 certificate = CreateTestCertificate();
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        (PacketRouter? Router, ChannelReader<string>? Messages) = CreateCollector();
+        Task client = pair.Client.RunAsync(Router);
+        Task server = pair.Server.RunAsync(new PacketRouter(_ => { }));
 
-        using TcpServerTransport server = TcpServerTransportTests.CreateServer();
-        server.Start();
-        Task<TcpClient> serverTcpTask = server.AcceptClientAsync(timeout.Token).AsTask();
-        TcpClient clientTcp = (
-            await TcpClientTransport.ConnectAsync(server.LocalEndpoint, cancellationToken: timeout.Token)
-        );
-        TcpClient serverTcp = await serverTcpTask;
+        await pair.Server.SendAsync(new TextMessagePacket("ready"));
+        await ReadAsync(Messages);
 
-        SslServerAuthenticationOptions serverOptions = new() { ServerCertificate = certificate };
-        SslClientAuthenticationOptions clientOptions = new()
-        {
-            TargetHost = "localhost",
-            RemoteCertificateValidationCallback = (_, presentedCertificate, _, _) => false
-        };
+        await pair.Client.DisposeAsync().AsTask().WaitAsync(timeout);
+        await Task.WhenAll(client, server).WaitAsync(timeout);
 
-        Task<Connection> serverTask = Connection.CreateAsServerAsync(
-            serverTcp,
-            serverOptions,
-            timeout.Token
-        ).AsTask();
-
-        await Assert.ThrowsAnyAsync<AuthenticationException>(
-            async () => await Connection.CreateAsClientAsync(
-                clientTcp,
-                clientOptions,
-                timeout.Token
-            )
-        );
-
-        // The server-side handshake should also terminate after the client
-        // rejects the certificate. Its exception is expected in this test.
-        try
-        {
-            await serverTask;
-        }
-        catch (AuthenticationException)
-        {
-            // Expected: the TLS handshake did not complete.
-        }
-        catch (IOException)
-        {
-            // Also possible when the peer closes during the handshake.
-        }
-
-        // The client factory owns and disposes the TcpClient on failure.
-        Assert.Throws<ObjectDisposedException>(clientTcp.GetStream);
+        Assert.False(pair.Client.IsConnected);
+        Assert.False(pair.Server.IsConnected);
     }
 
     [Fact]
-    public async Task WriteFrameAsync_ClientToServer_TransfersPayload()
+    public async Task RunAsync_Cancellation_ThrowsAndClosesConnection()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        using CancellationTokenSource source = new();
+        Task loop = pair.Server.RunAsync(new PacketRouter(_ => { }), source.Token);
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        await source.CancelAsync();
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            byte[] expected = "Hello Spotlight!"u8.ToArray();
-
-            await client.WriteFrameAsync(
-                expected,
-                timeout.Token);
-
-            byte[]? actual = await server.ReadFrameAsync(
-                timeout.Token);
-
-            Assert.NotNull(actual);
-            Assert.Equal(expected, actual);
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(timeout));
+        Assert.False(pair.Server.IsConnected);
     }
 
     [Fact]
-    public async Task WriteFrameAsync_ServerToClient_TransfersPayload()
+    public async Task RunAsync_SecondCall_Throws()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
+        _ = pair.Server.RunAsync(new PacketRouter(_ => { }));
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
-
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            byte[] expected = "Hello from server!"u8.ToArray();
-
-            await server.WriteFrameAsync(
-                expected,
-                timeout.Token);
-
-            byte[]? actual = await client.ReadFrameAsync(
-                timeout.Token);
-
-            Assert.NotNull(actual);
-            Assert.Equal(expected, actual);
-        }
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => pair.Server.RunAsync(new PacketRouter(_ => { })));
     }
 
     [Fact]
-    public async Task WriteFrameAsync_MultipleFrames_ReceivesFramesInOrder()
+    public async Task DisposedConnection_RejectsSendAndRun()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        await Task.WhenAll(pair.Client.DisposeAsync().AsTask(), pair.Client.DisposeAsync().AsTask())
+            .WaitAsync(timeout);
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            byte[][] expected =
-            [
-                "First"u8.ToArray(),
-                "Second"u8.ToArray(),
-                "Third"u8.ToArray()
-            ];
-
-            foreach (byte[] payload in expected)
-            {
-                await client.WriteFrameAsync(
-                    payload,
-                    timeout.Token);
-            }
-
-            foreach (byte[] expectedPayload in expected)
-            {
-                byte[]? actual = await server.ReadFrameAsync(
-                    timeout.Token);
-
-                Assert.NotNull(actual);
-                Assert.Equal(expectedPayload, actual);
-            }
-        }
+        await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => pair.Client.SendAsync(new TextMessagePacket("late")));
+        await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => pair.Client.RunAsync(new PacketRouter(_ => { })));
     }
 
     [Fact]
-    public async Task WriteFrameAsync_EmptyPayload_Throws()
+    public async Task SendAsync_CancelledBeforeSending_KeepsConnection()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using ConnectionPair pair = await ConnectionPair.CreateAsync();
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => pair.Client.SendAsync(new TextMessagePacket("x"), new CancellationToken(canceled: true)));
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-                async () => await client.WriteFrameAsync(
-                    ReadOnlyMemory<byte>.Empty,
-                    timeout.Token));
-        }
+        Assert.True(pair.Client.IsConnected);
     }
 
     [Fact]
-    public async Task WriteFrameAsync_OversizedPayload_Throws()
+    public async Task ConnectAsync_UnknownServer_ReportsFingerprint()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using TestServer server = new();
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        var exception = await Assert.ThrowsAsync<UntrustedCertificateException>(
+            () => Connection.ConnectAsync(server.EndPoint, null).WaitAsync(timeout));
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            byte[] payload = new byte[1024 * 1024 + 1];
-
-            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-                async () => await client.WriteFrameAsync(
-                    payload,
-                    timeout.Token));
-        }
+        Assert.Equal(TestEnvironment.Fingerprint, exception.Fingerprint);
     }
 
     [Fact]
-    public async Task ReadFrameAsync_WhenPeerCloses_ReturnsNull()
+    public async Task ConnectAsync_ChangedFingerprint_ReportsNewFingerprint()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(10));
+        await using TestServer server = new();
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        var exception = await Assert.ThrowsAsync<UntrustedCertificateException>(
+            () => Connection.ConnectAsync(server.EndPoint, new string('0', 64)).WaitAsync(timeout));
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            await client.CloseAsync();
-
-            Exception? exception = await Record.ExceptionAsync(
-                async () => await server.ReadFrameAsync(timeout.Token)
-            );
-
-            Assert.True(exception is null || exception is IOException);
-        }
+        Assert.Equal(TestEnvironment.Fingerprint, exception.Fingerprint);
     }
 
     [Fact]
-    public async Task WriteFrameAsync_ConcurrentWrites_ReceivesCompleteFrames()
+    public async Task ConnectAsync_AcceptsFormattedFingerprint()
     {
-        using CancellationTokenSource timeout =
-            new(TimeSpan.FromSeconds(15));
+        await using TestServer server = new();
+        string formatted = string.Join(
+            ':', TestEnvironment.Fingerprint.ToLowerInvariant().Chunk(2).Select(pair => new string(pair)));
 
-        using X509Certificate2 certificate =
-            CreateTestCertificate();
+        await using Connection connection =
+            await Connection.ConnectAsync(server.EndPoint, formatted).WaitAsync(timeout);
 
-        (Connection client, Connection server) =
-            await CreateConnectionPairAsync(
-                certificate,
-                timeout.Token);
-
-        await using (client)
-        await using (server)
-        {
-            const int frameCount = 100;
-
-            byte[][] expected = [.. Enumerable
-                .Range(0, frameCount)
-                .Select(i => BitConverter.GetBytes(i))
-            ];
-
-            Task[] sends = [.. expected
-                .Select(payload => client.WriteFrameAsync(
-                    payload,
-                    timeout.Token).AsTask())
-            ];
-
-            await Task.WhenAll(sends);
-
-            List<byte[]> received = [];
-
-            for (int i = 0; i < frameCount; i++)
-            {
-                byte[]? payload = await server.ReadFrameAsync(
-                    timeout.Token);
-
-                Assert.NotNull(payload);
-                received.Add(payload);
-            }
-
-            // Concurrent calls may acquire the semaphore in any order.
-            // We therefore check the complete set, not the send order.
-            Assert.Equal(
-                expected.Select(Convert.ToHexString).Order(),
-                received.Select(Convert.ToHexString).Order());
-        }
+        Assert.True(connection.IsConnected);
+        Assert.Equal(server.EndPoint, connection.RemoteEndPoint);
     }
 
     [Fact]
-    public async Task SendPacketAsync_ReceiveLoop_DispatchesPacketToSubscriber()
+    public async Task ConnectAsync_InvalidFingerprint_Throws()
+        => await Assert.ThrowsAsync<ArgumentException>(
+            () => Connection.ConnectAsync(new IPEndPoint(IPAddress.Loopback, 1), "invalid"));
+
+    [Fact]
+    public async Task ConnectAsync_WithoutServer_Throws()
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        using CancellationTokenSource receiveCancellation = new();
-
-        using X509Certificate2 certificate = CreateTestCertificate();
-
-        (Connection client, Connection server) = await CreateConnectionPairAsync(certificate, timeout.Token);
-
-        await using (client)
-        await using (server)
-        using (PacketRouter router = new())
+        IPEndPoint endPoint;
+        using (TcpListener listener = new(IPAddress.Loopback, 0))
         {
-            TaskCompletionSource<TextMessagePacket> receivedPacket = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            using IDisposable subscription = router.Subscribe<TextMessagePacket>(
-                packet =>
-                {
-                    receivedPacket.TrySetResult(packet);
-                }
-            );
-
-            var expected = new TextMessagePacket("Hello from the server!");
-
-            Task receiveLoop = client.RunReceiveLoopAsync(router, receiveCancellation.Token);
-
-            await server.SendPacketAsync(expected, timeout.Token);
-
-            TextMessagePacket actual = await receivedPacket.Task.WaitAsync(timeout.Token);
-
-            Assert.Equal(expected, actual);
-
-            receiveCancellation.Cancel();
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => receiveLoop
-            );
+            listener.Start();
+            endPoint = (IPEndPoint)listener.LocalEndpoint;
         }
+
+        await Assert.ThrowsAnyAsync<SocketException>(
+            () => Connection.ConnectAsync(endPoint, null).WaitAsync(timeout));
     }
 }

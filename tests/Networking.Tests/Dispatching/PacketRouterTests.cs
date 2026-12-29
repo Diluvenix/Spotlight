@@ -1,339 +1,132 @@
-﻿
-using Spotlight.Networking.Dispatching;
+﻿using Spotlight.Networking.Dispatching;
 using Spotlight.Networking.Protocol;
+using Spotlight.Networking.Protocol.Packets;
 
-namespace Spotlight.Networking.Tests.Dispatching
+namespace Spotlight.Networking.Tests.Dispatching;
+
+public class PacketRouterTests
 {
-    public sealed class PacketRouterTests
+    private sealed record OtherPacket : IPacket;
+
+    private readonly List<Exception> errors = [];
+    private readonly PacketRouter router;
+    private readonly TextMessagePacket packet = new("test");
+
+    public PacketRouterTests() => router = new PacketRouter(errors.Add);
+
+    private Task DispatchAsync(CancellationToken cancellationToken = default)
+        => router.DispatchAsync(packet, null!, cancellationToken);
+
+    [Fact]
+    public async Task Dispatch_CallsAllOverloadsInSubscriptionOrder()
     {
-        private sealed record TestPacket(string Message) : IPacket;
+        List<int> calls = [];
+        router.Subscribe<TextMessagePacket>(_ => { calls.Add(1); });
+        router.Subscribe<TextMessagePacket>(async _ => { await Task.Yield(); calls.Add(2); });
+        router.Subscribe<TextMessagePacket>((_, _, _) => { calls.Add(3); return Task.CompletedTask; });
 
-        private sealed record AnotherTestPacket(int Value) : IPacket;
+        await DispatchAsync();
 
-        private static PacketContext CreatePacketContext()
+        Assert.Equal([1, 2, 3], calls);
+    }
+
+    [Fact]
+    public async Task Dispatch_PassesPacketAndToken()
+    {
+        using CancellationTokenSource source = new();
+        TextMessagePacket? received = null;
+        CancellationToken receivedToken = default;
+        router.Subscribe<TextMessagePacket>((value, _, token) =>
         {
-            return new PacketContext(Guid.Empty, DateTime.UtcNow);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithOneSubscriber_InvokesCallback()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            TestPacket? received = null;
-
-            using IDisposable subscription =
-                router.Subscribe<TestPacket>(packet => received = packet);
-
-            var expected = new TestPacket("Hello");
-
-            await router.DispatchAsync(expected, context);
-
-            Assert.Equal(expected, received);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithMultipleSubscribers_InvokesAllCallbacks()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            using IDisposable third =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal(3, invocationCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_InvokesSubscribersInRegistrationOrder()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            var invocationOrder = new List<int>();
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ => invocationOrder.Add(1));
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ => invocationOrder.Add(2));
-
-            using IDisposable third =
-                router.Subscribe<TestPacket>(_ => invocationOrder.Add(3));
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal([1, 2, 3], invocationOrder);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithDifferentPacketTypes_OnlyInvokesMatchingSubscribers()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int testPacketCount = 0;
-            int anotherPacketCount = 0;
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ => testPacketCount++);
-
-            using IDisposable second =
-                router.Subscribe<AnotherTestPacket>(_ => anotherPacketCount++);
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal(1, testPacketCount);
-            Assert.Equal(0, anotherPacketCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_AfterSubscriptionDisposed_DoesNotInvokeCallback()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            IDisposable subscription =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            subscription.Dispose();
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal(0, invocationCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithOneDisposedSubscriber_InvokesRemainingSubscribers()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int firstCount = 0;
-            int secondCount = 0;
-
-            IDisposable first =
-                router.Subscribe<TestPacket>(_ => firstCount++);
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ => secondCount++);
-
-            first.Dispose();
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal(0, firstCount);
-            Assert.Equal(1, secondCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithDisposedSubscriptionTwice_DoesNotThrow()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            IDisposable subscription =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            subscription.Dispose();
-            subscription.Dispose();
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.Equal(0, invocationCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithAsyncSubscriber_AwaitsCallback()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            bool callbackCompleted = false;
-
-            using IDisposable subscription =
-                router.Subscribe<TestPacket>(async (_, _, _) =>
-                {
-                    await Task.Delay(20);
-                    callbackCompleted = true;
-                });
-
-            await router.DispatchAsync(new TestPacket("Hello"), context);
-
-            Assert.True(callbackCompleted);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WhenSubscriberThrows_InvokesRemainingSubscribers()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ =>
-                    throw new InvalidOperationException("Test exception"));
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            await Assert.ThrowsAsync<AggregateException>(
-                () => router.DispatchAsync(
-                    new TestPacket("Hello"),
-                    context));
-
-            Assert.Equal(1, invocationCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WhenMultipleSubscribersThrow_CollectsAllExceptions()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ =>
-                    throw new InvalidOperationException("First"));
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ =>
-                    throw new ArgumentException("Second"));
-
-            AggregateException exception =
-                await Assert.ThrowsAsync<AggregateException>(
-                    () => router.DispatchAsync(
-                        new TestPacket("Hello"),
-                        context));
-
-            Assert.Equal(2, exception.InnerExceptions.Count);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WhenCancellationRequested_StopsDispatch()
-        {
-            using var router = new PacketRouter();
-            using var cancellationTokenSource = new CancellationTokenSource();
-
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            using IDisposable first =
-                router.Subscribe<TestPacket>(_ =>
-                {
-                    invocationCount++;
-                    cancellationTokenSource.Cancel();
-                });
-
-            using IDisposable second =
-                router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => router.DispatchAsync(
-                    new TestPacket("Hello"),
-                    context,
-                    cancellationTokenSource.Token));
-
-            Assert.Equal(1, invocationCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_AfterRouterDisposed_DoesNotInvokeCallbacks()
-        {
-            var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int invocationCount = 0;
-
-            router.Subscribe<TestPacket>(_ => invocationCount++);
-
-            router.Dispose();
-
-            await Assert.ThrowsAsync<ObjectDisposedException>(
-                () => router.DispatchAsync(
-                    new TestPacket("Hello"),
-                    context));
-
-            Assert.Equal(0, invocationCount);
-        }
-
-        [Fact]
-        public void Subscribe_AfterRouterDisposed_ThrowsObjectDisposedException()
-        {
-            var router = new PacketRouter();
-
-            router.Dispose();
-
-            Assert.Throws<ObjectDisposedException>(
-                () => router.Subscribe<TestPacket>(_ => { }));
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WithTwoRouters_KeepsSubscriptionsIndependent()
-        {
-            using var firstRouter = new PacketRouter();
-            using var secondRouter = new PacketRouter();
-
-            PacketContext context = CreatePacketContext();
-
-            int firstCount = 0;
-            int secondCount = 0;
-
-            using IDisposable first =
-                firstRouter.Subscribe<TestPacket>(_ => firstCount++);
-
-            using IDisposable second =
-                secondRouter.Subscribe<TestPacket>(_ => secondCount++);
-
-            await firstRouter.DispatchAsync(
-                new TestPacket("Hello"),
-                context);
-
-            Assert.Equal(1, firstCount);
-            Assert.Equal(0, secondCount);
-        }
-
-        [Fact]
-        public async Task DispatchAsync_WhenSubscriberIsAddedDuringDispatch_OnlyReceivesNextPacket()
-        {
-            using var router = new PacketRouter();
-            PacketContext context = CreatePacketContext();
-
-            int lateSubscriberCount = 0;
-
-            IDisposable? lateSubscription = null;
-
-            using IDisposable first = router.Subscribe<TestPacket>(_ =>
-            {
-                lateSubscription ??= router.Subscribe<TestPacket>(
-                    _ => lateSubscriberCount++);
-            });
-
-            await router.DispatchAsync(new TestPacket("First"), context);
-
-            Assert.Equal(0, lateSubscriberCount);
-
-            await router.DispatchAsync(new TestPacket("Second"), context);
-
-            Assert.Equal(1, lateSubscriberCount);
-
-            lateSubscription?.Dispose();
-        }
+            (received, receivedToken) = (value, token);
+            return Task.CompletedTask;
+        });
+
+        await DispatchAsync(source.Token);
+
+        Assert.Same(packet, received);
+        Assert.Equal(source.Token, receivedToken);
+    }
+
+    [Fact]
+    public async Task Dispatch_IgnoresOtherPacketTypes()
+    {
+        int calls = 0;
+        router.Subscribe<OtherPacket>(_ => { calls++; });
+
+        await DispatchAsync();
+
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task Dispose_RemovesOnlyThatSubscription()
+    {
+        int calls = 0;
+        Action<TextMessagePacket> handler = _ => calls++;
+        IDisposable first = router.Subscribe(handler);
+        router.Subscribe(handler);
+
+        first.Dispose();
+        first.Dispose();
+        await DispatchAsync();
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task DisposeDuringDispatch_TakesEffectOnNextDispatch()
+    {
+        int calls = 0;
+        IDisposable? second = null;
+        router.Subscribe<TextMessagePacket>(_ => { second!.Dispose(); });
+        second = router.Subscribe<TextMessagePacket>(_ => { calls++; });
+
+        await DispatchAsync();
+        await DispatchAsync();
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Dispatch_ReportsHandlerErrorAndContinues()
+    {
+        InvalidOperationException expected = new("boom");
+        Action<TextMessagePacket> failing = _ => throw expected;
+        int calls = 0;
+        router.Subscribe(failing);
+        router.Subscribe<TextMessagePacket>(_ => { calls++; });
+
+        await DispatchAsync();
+
+        Assert.Same(expected, Assert.Single(errors));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Dispatch_StopsAfterCancellation()
+    {
+        using CancellationTokenSource source = new();
+        int calls = 0;
+        router.Subscribe<TextMessagePacket>(_ => { source.Cancel(); });
+        router.Subscribe<TextMessagePacket>(_ => { calls++; });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DispatchAsync(source.Token));
+
+        Assert.Equal(0, calls);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void Subscribe_RejectsInterfaceType()
+        => Assert.Throws<ArgumentException>(() => router.Subscribe<IPacket>(_ => Task.CompletedTask));
+
+    [Fact]
+    public void Subscribe_RejectsNullCallbacks()
+    {
+        Assert.Throws<ArgumentNullException>(
+            () => router.Subscribe((Action<TextMessagePacket>)null!));
+        Assert.Throws<ArgumentNullException>(
+            () => router.Subscribe((Func<TextMessagePacket, Task>)null!));
     }
 }

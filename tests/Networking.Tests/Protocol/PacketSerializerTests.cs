@@ -1,127 +1,89 @@
-﻿using Spotlight.Networking.Protocol;
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Text;
-using static Spotlight.Networking.Tests.Protocol.PacketRegistryTests;
+using Spotlight.Networking.Protocol;
+using Spotlight.Networking.Protocol.Packets;
 
-namespace Spotlight.Networking.Tests.Protocol
+namespace Spotlight.Networking.Tests.Protocol;
+
+public class PacketSerializerTests
 {
-    public sealed class PacketSerializerTests
+    private sealed record UnregisteredPacket : IPacket;
+
+    private const int HEADER_SIZE = PacketSerializer.LENGTH_SIZE;
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Hallo")]
+    [InlineData("Umlaute äöü, Emoji 🎉, \"Anführung\"\n")]
+    public void SerializeAndDeserialize_RoundTripsMessage(string message)
     {
-        [Fact]
-        public void Serialize_WritesPacketIdAsBigEndian()
-        {
-            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(
-                new FirstTestPacket("Hello")
-            );
+        TextMessagePacket expected = new(message);
 
-            ushort packetId = BinaryPrimitives.ReadUInt16BigEndian(
-                payload.Slice(4, 2).Span
-            );
+        ReadOnlyMemory<byte> frame = PacketSerializer.Serialize(expected);
 
-            Assert.Equal(1, packetId);
-        }
+        Assert.Equal(expected, PacketSerializer.Deserialize(frame.Span[HEADER_SIZE..]));
+    }
 
-        [Fact]
-        public void Serialize_WritesJsonAfterPacketId()
-        {
-            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(
-                new FirstTestPacket("Hello")
-            );
+    [Fact]
+    public void Serialize_WritesBigEndianPayloadLength()
+    {
+        ReadOnlyMemory<byte> frame = PacketSerializer.Serialize(new TextMessagePacket("test"));
 
-            string json = Encoding.UTF8.GetString(payload[6..].ToArray());
+        Assert.Equal(frame.Length - HEADER_SIZE, BinaryPrimitives.ReadInt32BigEndian(frame.Span));
+    }
 
-            Assert.Equal("""{"Message":"Hello"}""", json);
-        }
+    [Fact]
+    public void Serialize_WritesStablePacketId()
+    {
+        ReadOnlyMemory<byte> frame = PacketSerializer.Serialize(new TextMessagePacket("test"));
 
-        [Fact]
-        public void Serialize_Deserialize_RoundTripsPacket()
-        {
-            var expected = new FirstTestPacket("Hello Spotlight!");
+        Assert.StartsWith("{\"$type\":16,", Encoding.UTF8.GetString(frame.Span[HEADER_SIZE..]));
+    }
 
-            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(expected);
+    [Fact]
+    public void Serialize_AcceptsPayloadOfMaximumSize()
+    {
+        ReadOnlyMemory<byte> frame = PacketSerializer.Serialize(CreatePacketWithPayloadSize(
+            PacketSerializer.MAX_PAYLOAD_SIZE));
 
-            IPacket actual = PacketSerializer.Deserialize(payload[4..]);
+        Assert.Equal(PacketSerializer.MAX_PAYLOAD_SIZE + HEADER_SIZE, frame.Length);
+    }
 
-            Assert.Equal(expected, actual);
-        }
+    [Fact]
+    public void Serialize_RejectsPayloadAboveMaximumSize()
+    {
+        TextMessagePacket packet = CreatePacketWithPayloadSize(PacketSerializer.MAX_PAYLOAD_SIZE + 1);
 
-        [Fact]
-        public void Serialize_Deserialize_SupportsDifferentPacketTypes()
-        {
-            var expected = new SecondTestPacket(42);
+        Assert.Throws<PacketProtocolException>(() => PacketSerializer.Serialize(packet));
+    }
 
-            ReadOnlyMemory<byte> payload = PacketSerializer.SerializeFrame(expected);
+    [Fact]
+    public void Serialize_RejectsNull()
+        => Assert.Throws<ArgumentNullException>(() => PacketSerializer.Serialize(null!));
 
-            IPacket actual = PacketSerializer.Deserialize(payload[4..]);
+    [Fact]
+    public void Serialize_RejectsUnregisteredPacket()
+        => Assert.Throws<NotSupportedException>(() => PacketSerializer.Serialize(new UnregisteredPacket()));
 
-            Assert.Equal(expected, actual);
-        }
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"Message\":\"no id\"}")]
+    [InlineData("{\"$type\":0,\"Message\":\"unknown id\"}")]
+    [InlineData("{\"$type\":16}")]
+    [InlineData("{\"$type\":16,\"Message\":null}")]
+    [InlineData("{\"$type\":16,\"Message\":5}")]
+    [InlineData("{\"$type\":16,\"Message\":\"x\"}trailing")]
+    public void Deserialize_RejectsInvalidPayload(string json)
+        => Assert.Throws<PacketProtocolException>(
+            () => PacketSerializer.Deserialize(Encoding.UTF8.GetBytes(json)));
 
-        [Fact]
-        public void Deserialize_WithUnknownPacketId_ThrowsProtocolException()
-        {
-            byte[] payload = [0x00, 0x00, (byte)'{', (byte)'}'];
+    private static TextMessagePacket CreatePacketWithPayloadSize(int size)
+    {
+        int overhead = PacketSerializer.Serialize(new TextMessagePacket("")).Length - HEADER_SIZE;
 
-            Assert.Throws<PacketProtocolException>(
-                () => PacketSerializer.Deserialize(payload)
-            );
-        }
-
-        [Fact]
-        public void Deserialize_WithPayloadShorterThanPacketId_ThrowsProtocolException()
-        {
-            byte[] payload = [0x01];
-
-            Assert.Throws<PacketProtocolException>(
-                () => PacketSerializer.Deserialize(payload)
-            );
-        }
-
-        [Fact]
-        public void Deserialize_WithEmptyPayload_ThrowsProtocolException()
-        {
-            Assert.Throws<PacketProtocolException>(
-                () => PacketSerializer.Deserialize(Array.Empty<byte>())
-            );
-        }
-
-        [Fact]
-        public void Deserialize_WithInvalidJson_ThrowsProtocolException()
-        {
-            byte[] payload =
-            [
-                0x00, 0x01,
-                (byte)'{',
-                (byte)'i',
-                (byte)'n',
-                (byte)'v',
-                (byte)'a',
-                (byte)'l',
-                (byte)'i',
-                (byte)'d',
-                (byte)'}'
-            ];
-
-            Assert.Throws<PacketProtocolException>(
-                () => PacketSerializer.Deserialize(payload)
-            );
-        }
-
-        [Fact]
-        public void Deserialize_WithJsonNull_ThrowsProtocolException()
-        {
-            byte[] payload =
-            [
-                0x00, 0x01,
-                (byte)'n',
-                (byte)'u',
-                (byte)'l',
-                (byte)'l'
-            ];
-
-            Assert.Throws<PacketProtocolException>(
-                () => PacketSerializer.Deserialize(payload)
-            );
-        }
+        return new TextMessagePacket(new string('a', size - overhead));
     }
 }
